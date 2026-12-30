@@ -94,6 +94,13 @@ final class ResponseCode
     private const ABOUT_THE_REQUEST = ['-1', '-2', '-3', '-4', '-5', '-6', '-7', '-13', '-16', '-17', '-48'];
 
     /**
+     * Refusals that leave a server-to-server operation in doubt: the link to
+     * the acquirer broke midway, or (-17) another request with the same ORDER
+     * may be running. Sending again on one of these can charge twice.
+     */
+    private const DIRECT_IN_DOUBT = ['-3', '-4', '-5', '-6', '-7', '-17', '-48'];
+
+    /**
      * GUARDTIME is fifteen minutes; the specification adds one as a buffer.
      * Until then a negative code can still turn into a payment: the customer
      * presses Back, the gateway reports an error, and they go on and confirm.
@@ -162,6 +169,23 @@ final class ResponseCode
     }
 
     /**
+     * Whether this RC, answered directly to a server-to-server operation, is
+     * its final refusal. There is no browser and no customer to press Back, so
+     * GUARDTIME does not apply: "-20 Invalid amount" on a completion is over.
+     */
+    public static function isDirectRefusal(string $rc): bool
+    {
+        if (self::isFinalFailure($rc)) {
+            return true;
+        }
+
+        return preg_match('/^-\d+$/', $rc) === 1
+            && ! self::isInProgress($rc)
+            && ! self::isDuplicate($rc)
+            && ! in_array($rc, self::DIRECT_IN_DOUBT, true);
+    }
+
+    /**
      * Whether this RC, read from a status check, closes the transaction as
      * unpaid. $age is the seconds since the ORIGINAL request was submitted.
      */
@@ -178,10 +202,10 @@ final class ResponseCode
             && ! in_array($rc, self::ABOUT_THE_REQUEST, true);
     }
 
-    /** True when the code came from the issuer rather than the gateway. Not always digits: "1A". */
+    /** True when the code came from the issuer rather than the gateway. Two characters, not always digits: "1A", "N7", "R0". */
     public static function isIssuerCode(string $rc): bool
     {
-        return $rc !== self::SUCCESS && preg_match('/^[0-9][0-9A-Z]$/', $rc) === 1;
+        return $rc !== self::SUCCESS && preg_match('/^[0-9A-Z]{2}$/', $rc) === 1;
     }
 
     /**

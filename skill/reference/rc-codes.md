@@ -15,7 +15,7 @@ same field.
 | In progress | `-24`, `-31`, `-33`, `-39`, `-40` | Tell the customer to wait. Do not cancel; ask TRTYPE 90 after 16 minutes. |
 | Duplicate | `-21`, `-32`, or `00` with `ACTION=1` | Ask TRTYPE 90 first. Cancel only on a definite negative answer. |
 | Issuer refusal | positive: `05`, `51`, `1A`… | Definitive. Safe to cancel and release — unless `ACTION` is `1`, `8` or `21`. |
-| Other negative | `-19`, `-20`, `-25`… | **Not final yet.** Ask TRTYPE 90 after 16 minutes; that answer is final. |
+| Other negative | `-19`, `-20`, `-25`… | On a callback **not final yet**: ask TRTYPE 90 after 16 minutes; that answer is final. On the direct answer to 21, 22, 24 or a token charge, final at once. |
 
 Negative codes can change for 15 minutes (GUARDTIME): the customer presses Back,
 which reports an error, then goes on and pays. The specification adds a minute
@@ -92,7 +92,8 @@ on `-24` would have taken their money and cancelled their orders.
 
 ## Issuer codes
 
-Two-character codes are ISO-8583 responses passed through; not always digits.
+Two-character codes are ISO-8583 responses passed through; not always digits
+(`1A`, `N7`, `R0`).
 `65` (Mastercard) and `1A` (Visa) are worth handling by name — they are a soft
 decline requiring strong customer authentication, which
 on a merchant-initiated transaction means the credential needs re-establishing

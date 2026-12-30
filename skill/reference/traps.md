@@ -115,6 +115,11 @@ be about an earlier request with the same ORDER. Ask TRTYPE 90.
 the gateway reports an error, and they go on and pay. Negative codes can change
 for the whole of GUARDTIME, 15 minutes; a status check after 16 is final.
 
+This is about callbacks. A completion, reversal, refund or token charge is
+answered directly and nobody can go back, so its refusal is final at once —
+except broken connections, `-17`, duplicates and in-progress codes, which leave
+it unknown whether the money moved.
+
 Ask with the right TRAN_TRTYPE. A pre-authorization looked up as a sale comes
 back as `-24`, "not found", and reads as unpaid. And ask within 24 hours: after
 that the gateway has forgotten, and "not found" proves nothing.

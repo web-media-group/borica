@@ -14,7 +14,7 @@ use IvoWmg\Borica\Responses\Response;
  * @method static Response complete(string $order, string $amount, string $rrn, string $internalReference, ?string $description = null)
  * @method static Response reverse(string $order, string $amount, string $rrn, string $internalReference, ?string $token = null, ?string $description = null)
  * @method static Response refund(string $order, string $amount, string $rrn, string $internalReference, ?string $description = null)
- * @method static Response status(string $order, string $originalTrtype = '1')
+ * @method static Response status(string $order, string $originalTrtype)
  * @method static Response revokeToken(string $token, string $order)
  * @method static Response response(array $data)
  *

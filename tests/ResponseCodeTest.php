@@ -58,7 +58,7 @@ class ResponseCodeTest extends TestCase
 
     public function test_real_refusals_are_final(): void
     {
-        foreach (['05', '51', '54', '65', '1A'] as $rc) {
+        foreach (['05', '51', '54', '65', '1A', 'N7', 'R0', 'R1', 'R3'] as $rc) {
             $this->assertTrue(ResponseCode::isFinalFailure($rc), $rc.' should be final');
         }
     }

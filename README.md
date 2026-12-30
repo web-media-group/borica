@@ -109,7 +109,8 @@ $fields = Borica::registration(
 
 `info` is required: the gateway wants a name and an e-mail since v5.0 of the
 specification and an address since v7.0. The package does not reject blank
-values, so make sure your checkout collects all three.
+values; `$info->missing()` names what is absent, so check it at checkout. A
+phone can replace the e-mail: `(new MerchantInfo(null, $name, $address))->withPhone('359', '893999888')`.
 
 `$fields` is an array to POST to the gateway from an auto-submitting form. The
 browser goes to the bank; your callback hears the result.
@@ -189,7 +190,10 @@ Borica::status($ref, Trtype::REFUND);            // how that refund went
 
 Each of the three can be attempted **once** per transaction, within 30 days,
 and a failed attempt counts. When the connection drops, ask for status; do not
-send it again.
+send it again. On these direct answers `isFinalFailure()` is true for most
+negative codes as well: nobody can press Back. Broken connections, `-17`,
+duplicates and in-progress codes still need a status check, with the type of
+the operation (`Trtype::REFUND`), not of the original payment.
 
 ### Recurring payments
 
@@ -286,7 +290,8 @@ this string that does not need a live terminal.
 ## Upgrading from the P-OM-41 v5.0 edition
 
 - `registration()` and `initialTokenized()` require `MerchantInfo`.
-- `isFinalFailure()` is true for issuer codes only. **If you cancel on it, add
+- `status()` requires the transaction type.
+- On a callback, `isFinalFailure()` is true for issuer codes only. **If you cancel on it, add
   the status check above**, or orders refused with `-19`, `-20` or `-25` will
   stay pending.
 - `ACTION=1` with `RC=00` is no longer `isSuccess()`; it is `isDuplicate()` and

@@ -152,10 +152,12 @@ class Borica
      * callback did not arrive, and before cancelling anything on a negative
      * code or a duplicate. The gateway remembers 24 hours, no more.
      *
-     * $originalTrtype must be the type being asked about: PREAUTH for a
-     * pre-authorization, REVERSAL or REFUND to learn how one of those went.
+     * $originalTrtype is the type being asked about: SALE, PREAUTH, or REVERSAL
+     * and REFUND to learn how one of those went. It has no default on purpose:
+     * a pre-authorization asked about as a sale is answered -24, "not found",
+     * and a paid order then reads as unpaid.
      */
-    public function status(string $order, string $originalTrtype = Trtype::SALE): Response
+    public function status(string $order, string $originalTrtype): Response
     {
         $fields = [
             'TERMINAL' => $this->config['terminal'],
@@ -204,17 +206,18 @@ class Borica
     }
 
     /** @param  array<string, mixed>  $data */
-    private function verified(array $data): Response
+    private function verified(array $data, bool $direct = false): Response
     {
         $pSign = (string) ($data['P_SIGN'] ?? '');
 
         if ($pSign === '') {
-            return new Response($data, false);
+            return new Response($data, false, $direct);
         }
 
         return new Response(
             $data,
-            $this->signer->verify(SignatureBuilder::responseSource($data), $pSign)
+            $this->signer->verify(SignatureBuilder::responseSource($data), $pSign),
+            $direct
         );
     }
 
@@ -274,7 +277,7 @@ class Borica
         string $internalReference,
         ?string $description,
     ): array {
-        return [
+        $fields = [
             'TERMINAL' => $this->config['terminal'],
             'TRTYPE' => $trtype,
             'AMOUNT' => $this->amount($amount),
@@ -290,6 +293,8 @@ class Borica
             'TIMESTAMP' => $this->timestamp(),
             'NONCE' => $this->nonce(),
         ];
+
+        return array_filter($fields, static fn ($v): bool => $v !== '' && $v !== null);
     }
 
     /**
@@ -320,7 +325,7 @@ class Borica
         $body = $this->http->post((string) $this->config['url'], $fields);
 
         $data = ResponseParser::parse($body);
-        $response = $this->verified($data);
+        $response = $this->verified($data, direct: true);
         $this->log?->record(Logs::RESPONSE, Redactor::fields($data), $response->isVerified());
 
         return $response;

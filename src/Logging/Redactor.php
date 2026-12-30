@@ -19,6 +19,7 @@ final class Redactor
         'ACTION', 'RC', 'STATUSMSG', 'APPROVAL', 'RRN', 'INT_REF', 'PARES_STATUS', 'ECI',
         'TIMESTAMP', 'NONCE', 'MK_TOKEN', 'MERCH_TRAN_STATE', 'MERCH_RN_ID', 'CARD_BRAND',
         'BACKREF', 'LANG', 'AD.CUST_BOR_ORDER_ID',
+        'AUTH_STEP_RES', 'TRAN_DATE',
     ];
 
     /**
@@ -39,6 +40,10 @@ final class Redactor
         }
         if (! empty($fields['MERCH_TOKEN_ID'])) {
             $kept['MERCH_TOKEN_ID'] = '[present]';
+        }
+        // Free text from the issuer to the cardholder: nobody can promise what is in it.
+        if (! empty($fields['CARDHOLDERINFO'])) {
+            $kept['CARDHOLDERINFO'] = '[present]';
         }
 
         return $kept;

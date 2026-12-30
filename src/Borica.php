@@ -193,6 +193,7 @@ class Borica
     public function status(string $order, string $originalTrtype): Response
     {
         $this->validOrder($order);
+        $this->required(['TERMINAL' => $this->config['terminal'], 'TRAN_TRTYPE' => $originalTrtype]);
 
         $fields = [
             'TERMINAL' => $this->config['terminal'],
@@ -209,7 +210,7 @@ class Borica
     public function revokeToken(#[SensitiveParameter] string $token, string $order): Response
     {
         $this->validOrder($order);
-        $this->required(['MERCH_TOKEN_ID' => $token]);
+        $this->required(['TERMINAL' => $this->config['terminal'], 'MERCH_TOKEN_ID' => $token]);
 
         $fields = [
             'TERMINAL' => $this->config['terminal'],
@@ -306,12 +307,12 @@ class Borica
             'DESC' => mb_substr(trim($description), 0, 50),
             'MERCHANT' => $this->config['merchant_id'],
             'MERCH_NAME' => $this->config['merchant_name'],
-            'MERCH_URL' => $this->config['merchant_url'],
-            'EMAIL' => $this->config['email'],
-            'COUNTRY' => $this->config['country'],
+            'MERCH_URL' => $this->config['merchant_url'] ?? '',
+            'EMAIL' => $this->config['email'] ?? '',
+            'COUNTRY' => $this->config['country'] ?? '',
             'MERCH_GMT' => $this->utcOffset(),
             'LANG' => $this->language($language),
-            'BACKREF' => $backref ?: $this->config['backref_url'],
+            'BACKREF' => $backref ?: ($this->config['backref_url'] ?? ''),
             'ADDENDUM' => 'AD,TD',
             'AD.CUST_BOR_ORDER_ID' => $this->statementReference($order, $orderNumber),
             // Generated at submit, never at render: the gateway allows fifteen
@@ -320,7 +321,7 @@ class Borica
             'NONCE' => $this->nonce(),
         ];
 
-        $this->required(array_intersect_key($fields, array_flip(['TERMINAL', 'MERCHANT', 'MERCH_NAME', 'DESC'])));
+        $this->required(array_intersect_key($fields, array_flip(['TERMINAL', 'CURRENCY', 'MERCHANT', 'MERCH_NAME', 'DESC'])));
 
         if ($info instanceof MerchantInfo) {
             $fields['M_INFO'] = $info->encode();
@@ -341,10 +342,6 @@ class Borica
     ): array {
         $this->validOrder($order);
 
-        if ((float) $this->amount($amount) === 0.0) {
-            throw new BoricaException('AMOUNT must be more than zero, got "'.$amount.'".');
-        }
-
         $fields = [
             'TERMINAL' => $this->config['terminal'],
             'TRTYPE' => $trtype,
@@ -363,7 +360,7 @@ class Borica
         ];
 
         // There is one attempt. Do not spend it on a request that must fail.
-        $this->required(array_intersect_key($fields, array_flip(['TERMINAL', 'MERCHANT', 'MERCH_NAME', 'RRN', 'INT_REF'])));
+        $this->required(array_intersect_key($fields, array_flip(['TERMINAL', 'CURRENCY', 'MERCHANT', 'MERCH_NAME', 'RRN', 'INT_REF'])));
 
         return array_filter($fields, static fn ($v): bool => $v !== '' && $v !== null);
     }
@@ -376,9 +373,9 @@ class Borica
     {
         // Every request has an answer to verify. If Borica's key cannot be
         // read, find out now, while no money has moved: this throws then, and
-        // is otherwise just a signature that does not match. The next key is
+        // is otherwise just an empty signature. The next key is
         // read too, so a wrong path shows today and not on the day of the switch.
-        $this->signer->verify('-', '00');
+        $this->signer->verify('-', '');
 
         $fields['P_SIGN'] = $this->signer->sign(
             SignatureBuilder::requestSource($fields, $token)
@@ -390,8 +387,6 @@ class Borica
     /** @param array<string, string> $fields */
     private function send(#[SensitiveParameter] array $fields): Response
     {
-        $this->logged($fields);
-
         if (! $this->http instanceof HttpClient) {
             throw new BoricaException(
                 'No HTTP client configured; server-to-server calls are unavailable. '
@@ -399,8 +394,12 @@ class Borica
             );
         }
 
+        $url = (string) ($this->config['url'] ?? '');
+        $this->required(['The gateway url' => $url]);
+        $this->logged($fields);
+
         try {
-            $body = $this->http->post((string) $this->config['url'], $fields);
+            $body = $this->http->post($url, $fields);
             $data = ResponseParser::parse($body);
         } catch (Throwable $e) {
             throw $this->unknown('No answer from the gateway', $fields, $e);
@@ -430,11 +429,15 @@ class Borica
     }
 
     /** @param array<string, string> $fields */
-    private function unknown(string $what, #[SensitiveParameter] array $fields, ?Throwable $e = null, ?Response $response = null): OutcomeUnknownException
+    private function unknown(string $what, #[SensitiveParameter] array $fields, ?Throwable $e = null, #[SensitiveParameter] ?Response $response = null): OutcomeUnknownException
     {
+        $advice = $fields['TRTYPE'] === Trtype::TOKEN_REVOKE
+            ? 'The token may still be active, and there is no status check for this: leave it to a person. '
+            : 'It may have been carried out: ask for status, do not send it again. ';
+
         return new OutcomeUnknownException(
             $what.', TRTYPE '.$fields['TRTYPE'].', ORDER '.$fields['ORDER'].'. '
-            .'It may have been carried out: ask for status, do not send it again. '.$e?->getMessage(),
+            .$advice.$e?->getMessage(),
             $e,
             $response
         );
@@ -466,7 +469,14 @@ class Borica
             throw new BoricaException('AMOUNT must be digits with a dot, like "23.40"; got "'.$amount.'".');
         }
 
-        return number_format((float) $amount, 2, '.', '');
+        $rounded = number_format((float) $amount, 2, '.', '');
+
+        // The gateway takes no zero, not even to register a card.
+        if ($rounded === '0.00') {
+            throw new BoricaException('AMOUNT must be more than zero, got "'.$amount.'".');
+        }
+
+        return $rounded;
     }
 
     private function validOrder(string $order): void
@@ -517,7 +527,13 @@ class Borica
     /** "+02" or "+03". The shop's own zone, not PHP's: Laravel runs in UTC. */
     private function utcOffset(): string
     {
-        $zone = new DateTimeZone((string) ($this->config['timezone'] ?? 'Europe/Sofia'));
+        $name = (string) ($this->config['timezone'] ?? '') ?: 'Europe/Sofia';
+
+        try {
+            $zone = new DateTimeZone($name);
+        } catch (Throwable $e) {
+            throw new BoricaException('Unknown time zone "'.$name.'". Use a name like "Europe/Sofia".', 0, $e);
+        }
 
         return substr((new DateTimeImmutable('now', $zone))->format('O'), 0, 3);
     }

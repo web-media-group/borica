@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace IvoWmg\Borica\Responses;
 
+use IvoWmg\Borica\Logging\Redactor;
 use IvoWmg\Borica\ResponseCode;
 use IvoWmg\Borica\Trtype;
 
@@ -254,13 +255,13 @@ final class Response
     }
 
     /**
-     * The reply, minus anything that must not reach a log.
+     * What of the reply may reach a log: the same allow-list as `borica_logs`.
      *
      * @return array<string, mixed>
      */
     public function loggable(): array
     {
-        return array_diff_key($this->data, array_flip(['P_SIGN', 'CARD', 'PAN', 'MERCH_TOKEN_ID']));
+        return Redactor::fields($this->data);
     }
 
     /** @return array<string, mixed> */

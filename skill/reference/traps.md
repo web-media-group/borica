@@ -270,8 +270,8 @@ cancel the order, refund the wallet and email the customer.
 
 ### The callback may never come
 
-Closing the browser is enough. Schedule the status check when the payment
-starts; one scheduled from the callback misses exactly these. It must handle
+Closing the browser is enough. Ask about every pending payment on a schedule; a
+check started from the callback misses exactly these. It must handle
 "paid" as well as "refused", or a paid order hangs.
 
 ### One order can be paid twice

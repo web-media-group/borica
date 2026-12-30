@@ -18,6 +18,7 @@ class ResponseParserTest extends TestCase
             $json,
             "\n ".$json." \n",
             '<html><body><div>'.$json.'</div></body></html>',
+            '<style>a { color: red }</style><div class="x">'.$json.'</div><script>if (a) { b() }</script>',
             http_build_query($expected),
             "ACTION = 0\r\nRC=00\r\nSTATUSMSG=Approved",
         ] as $body) {
@@ -27,7 +28,7 @@ class ResponseParserTest extends TestCase
 
     public function test_what_is_not_an_answer_has_no_result(): void
     {
-        foreach (['', '   ', '<html>502 Bad Gateway</html>', 'null', '{"ACTION":'] as $body) {
+        foreach (['', '   ', '<html>502 Bad Gateway</html>', '<style>a{b:c}</style><p class="x">502</p>', 'null', '{"ACTION":'] as $body) {
             $this->assertArrayNotHasKey('RC', ResponseParser::parse($body), $body);
         }
     }

@@ -101,12 +101,12 @@ final class MerchantInfo
     {
         $shipping = $this->shippingAddress ?? $this->billingAddress;
 
-        return array_filter([
+        return array_filter(array_replace([
             'email' => $this->plainEmail(),
             'cardholderName' => Latin::convert($this->cardholderName, self::CARDHOLDER_NAME_MAX),
             'billAddrLine1' => Latin::convert($this->billingAddress, self::ADDRESS_MAX),
             'shipAddrLine1' => Latin::convert($shipping, self::ADDRESS_MAX),
-        ] + $this->extra, static fn (string|array $v): bool => $v !== '');
+        ], $this->extra), static fn (string|array $v): bool => $v !== '');
     }
 
     /**

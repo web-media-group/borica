@@ -38,7 +38,6 @@ final class CurlClient implements HttpClient
 
         $body = curl_exec($handle);
         $error = curl_error($handle);
-        curl_close($handle);
 
         if ($body === false) {
             // The transaction may well have been processed. Never read a

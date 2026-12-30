@@ -139,4 +139,11 @@ class MerchantInfoTest extends TestCase
 
         $this->assertSame(['cc' => '359', 'subscriber' => '893999888'], $info->toArray()['mobilePhone']);
     }
+
+    public function test_a_field_added_later_wins_over_an_empty_one(): void
+    {
+        $info = (new MerchantInfo(null, 'Ivan', 'Vitosha 1'))->with('email', 'a@b.bg');
+
+        $this->assertSame('a@b.bg', $info->toArray()['email']);
+    }
 }

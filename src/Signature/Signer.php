@@ -27,6 +27,7 @@ final class Signer implements Signs
     /** @return string Uppercase hex, ready for the P_SIGN field. */
     public function sign(#[SensitiveParameter] string $source): string
     {
+        $this->forgetErrors();
         $key = @openssl_pkey_get_private(
             'file://'.$this->privateKeyPath,
             $this->privateKeyPassword ?? ''
@@ -39,6 +40,8 @@ final class Signer implements Signs
                 .(openssl_error_string() ?: 'nothing')
             );
         }
+
+        $this->forgetErrors();
 
         if (! openssl_sign($source, $signature, $key, OPENSSL_ALGO_SHA256)) {
             throw new SignatureException(
@@ -81,6 +84,7 @@ final class Signer implements Signs
             );
         }
 
+        $this->forgetErrors();
         $key = @openssl_pkey_get_public($contents);
 
         if ($key === false) {
@@ -96,6 +100,16 @@ final class Signer implements Signs
         }
 
         return openssl_verify($source, $binary, $key, OPENSSL_ALGO_SHA256) === 1;
+    }
+
+    /**
+     * OpenSSL queues its errors and hands out the oldest first. Without this
+     * a wrong password is reported as whatever went wrong before it.
+     */
+    private function forgetErrors(): void
+    {
+        while (openssl_error_string() !== false) {
+        }
     }
 
     public function isConfigured(): bool

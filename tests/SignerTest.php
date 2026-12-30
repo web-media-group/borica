@@ -169,4 +169,17 @@ class SignerTest extends TestCase
 
         (new Borica(['terminal' => 'V1800001'], $signer))->status('000042', Trtype::SALE);
     }
+
+    /** The key check before every request used to leave its own error for sign() to report. */
+    public function test_a_bad_private_key_is_not_blamed_on_something_else(): void
+    {
+        (new Signer($this->privateKeyPath, $this->publicKeyPath))->verify('x', 'AA');
+
+        try {
+            (new Signer('/no/such.key', $this->publicKeyPath))->sign('x');
+            $this->fail('No exception.');
+        } catch (SignatureException $e) {
+            $this->assertStringNotContainsString('signature length', $e->getMessage());
+        }
+    }
 }

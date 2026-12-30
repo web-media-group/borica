@@ -188,7 +188,7 @@ public function callback(Request $request)
         return redirect()->route('checkout.pending');
     }
 
-    ProcessBoricaCallback::dispatch($payment->id, $request->post());
+    ProcessBoricaCallback::dispatch($payment->id, $response);
 
     return redirect()->route(match (true) {
         $response->isSuccess() => 'checkout.success',
@@ -203,6 +203,8 @@ Verify, match, dispatch, redirect. Nothing else belongs here — see below.
 - **Match it to the payment.** Borica signs for every merchant with one key.
   `response()` refuses a reply to another terminal; `answers()` checks that this
   one is about that very attempt, for that sum.
+- **Give the job the `$response`,** not the POST: it is verified already, and a
+  second `Borica::response()` writes a second row in `borica_logs`.
 - **Make the job `ShouldBeEncrypted`.** With tokens in play the reply carries
   `MERCH_TOKEN_ID` in clear text, and the queue would store it.
 - **Exclude the route from CSRF.** The POST comes from the bank's page and has
@@ -237,43 +239,51 @@ who closes the browser leaves you with nothing. And **a negative code is not
 final**: the customer presses Back, the gateway reports an error, and they go on
 and pay. Cancel at once only on `isFinalFailure()`.
 
-So schedule the check when the payment starts, not when an answer arrives:
+So ask about every pending payment on a schedule, whether or not anything came
+back:
 
 ```php
-// Beside registration(), before the customer goes to the bank:
-SettleBoricaPayment::dispatch($payment->id)->delay(now()->addMinutes(17));
+// routes/console.php
+Schedule::call(function () {
+    Payment::where('status', 'pending')
+        ->where('created_at', '<', now()->subMinutes(17))
+        ->eachById(fn (Payment $payment) => settle($payment));
+})->name('borica-settle')->everyTenMinutes()->withoutOverlapping();
 ```
 
 ```php
-// SettleBoricaPayment::handle()
-if ($payment->status !== 'pending') {
-    return;                                            // the callback was enough
-}
+function settle(Payment $payment): void
+{
+    $request = $payment->borica_request;
+    $age = now()->getTimestamp() - $payment->created_at->getTimestamp();
 
-// With the TRTYPE the payment was started with, or it is "not found".
-$age = now()->getTimestamp() - $payment->created_at->getTimestamp();
+    if ($age > 23 * 3600) {
+        $payment->markForReview();                     // a person, and the Merchant Portal
+        return;
+    }
 
-try {
-    $status = Borica::status($payment->borica_order, $payment->borica_request['TRTYPE']);
-} catch (BoricaException $e) {
-    report($e);                                        // no answer now; the check must go on
-    $status = null;
-}
+    try {
+        // With the TRTYPE the payment was started with, or it is "not found".
+        $status = Borica::status($request['ORDER'], $request['TRTYPE']);
+    } catch (BoricaException $e) {
+        report($e);                                    // the next run asks again
+        return;
+    }
 
-if ($status?->isSuccess() && $status->matches($payment->amount, 'EUR')) {
-    $payment->markPaid($status);                       // the same code the callback uses
-} elseif ($status?->isSettledFailure($age)) {
-    $payment->markFailed($status);
-} elseif ($age < 23 * 3600) {
-    self::dispatch($payment->id)->delay(now()->addHour());
-} else {
-    $payment->markForReview();                         // a person, and the Merchant Portal
+    if ($status->isSuccess()) {
+        $status->matches($request['AMOUNT'], $request['CURRENCY'])
+            ? $payment->markPaid($status)              // the same code the callback uses
+            : $payment->markForReview();
+    } elseif ($status->isSettledFailure($age)) {
+        $payment->markFailed($status);
+    }
 }
 ```
 
 The gateway forgets a transaction after 24 hours; an answer after that proves
-nothing. Without the `catch` one lost connection would end the job, nothing
-would schedule the next, and the payment would hang.
+nothing. A schedule is safer here than a job that queues its successor: one
+crash ends such a chain and the payment hangs, and with `QUEUE_CONNECTION=sync`,
+which ignores delays, it calls itself without end.
 
 ### When the same order is paid twice
 
@@ -293,7 +303,8 @@ DB::transaction(function () use ($payment, $response) {
 
     $payment->update(['status' => 'paid', 'rrn' => $response->rrn(), 'int_ref' => $response->internalReference()]);
 
-    if ($order->paid_payment_id !== null) {
+    // Paid by another attempt, or cancelled and its stock released meanwhile.
+    if ($order->paid_payment_id !== null || $order->status === 'cancelled') {
         ReturnExtraPayment::dispatch($payment->id)->afterCommit();   // and tell a person
         return;
     }
@@ -305,8 +316,7 @@ DB::transaction(function () use ($payment, $response) {
 `ReturnExtraPayment` calls `reverse()` for a pre-authorization and `refund()`
 for a sale, for the full sum. Each has one attempt, so if it fails or the
 outcome is unknown, a person has to finish it. `afterCommit()` matters: without
-it a fast worker starts before `rrn` and `int_ref` are saved. An order that was already
-cancelled when the money arrived is the same case.
+it a fast worker starts before `rrn` and `int_ref` are saved.
 
 ### Completing and reversing a pre-authorization
 
@@ -332,7 +342,8 @@ it did not happen or needs a status check. Any other `BoricaException` means
 nothing was sent. `status()` itself returns an unverified `Response` instead,
 since asking again is safe.
 
-Catch the exception, record it, ask `status()`. A queued job that charges a token
+Catch the exception, record it, ask `status()`. Only `revokeToken()` has no
+status check: the token may still be active, so that one is for a person. A queued job that charges a token
 must not retry by itself (`public $tries = 1`), least of all with a new ORDER:
 that is how a customer gets charged twice.
 
@@ -445,11 +456,12 @@ so **try a new terminal with a real reply before going live.**
 - `MERCH_NAME` is mandatory: set `BORICA_MERCHANT_NAME` if `APP_NAME` is empty.
 - No request is built while Borica's public key, or the next one if it is set,
   cannot be read.
-- Amounts that are not plain numbers, an ORDER that is not six digits, and empty
+- Amounts that are not plain numbers or are zero, an ORDER that is not six digits, and empty
   mandatory fields throw before anything is sent.
 - An operation that gets no verified answer throws `OutcomeUnknownException` (a
   `BoricaException`) instead of returning a `Response`. After a broken
   connection it is no longer Laravel's `ConnectionException`; that one is its `getPrevious()`.
+- `$response->loggable()` keeps the same allow-list of fields as `borica_logs`.
 - `ResponseCode::customerMessage()` has a new text for `-21` and `-32`. Update
   your translations.
 - `complete()`, `reverse()` and `refund()` send the four mandatory fields they

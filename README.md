@@ -301,6 +301,11 @@ Give `withoutOverlapping()` its minutes. The default lock lasts 24 hours, and a
 process that was killed leaves it behind: nothing would be asked until the
 gateway has forgotten everything.
 
+Twenty payments every ten minutes is 120 checks an hour. A shop that leaves more
+than that pending can raise the limit, and then the lock with it: it has to
+outlast the worst case, a minute for each payment (`limit(50)` needs
+`withoutOverlapping(60)`).
+
 ### When the same order is paid twice
 
 A customer who is told "try again" after `-19` starts a second attempt, and the

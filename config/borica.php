@@ -50,13 +50,18 @@ return [
     'country' => 'BG',
 
     /*
+     * The shop's own zone, sent as MERCH_GMT. Not app.timezone, which is UTC
+     * in a default Laravel.
+     */
+    'timezone' => env('BORICA_TIMEZONE', 'Europe/Sofia'),
+
+    /*
      * Every request, response and callback into a table. Payments are
      * reconciled against the bank months later, and a log channel rotates
      * away long before that conversation happens.
      */
     'logging' => [
         'database' => env('BORICA_LOG_DATABASE', true),
-        'channel' => env('BORICA_LOG_CHANNEL', 'stack'),
     ],
 
     /*

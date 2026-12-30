@@ -270,8 +270,8 @@ cancel the order, refund the wallet and email the customer.
 
 ### The callback may never come
 
-Closing the browser is enough. Schedule the status check when the payment
-starts; one scheduled from the callback misses exactly these. It must handle
+Closing the browser is enough. Ask about every pending payment on a schedule; a
+check started from the callback misses exactly these. It must handle
 "paid" as well as "refused", or a paid order hangs.
 
 ### One order can be paid twice
@@ -284,7 +284,8 @@ payment.
 ### A lost connection is not a refusal
 
 The gateway may have charged the card before the line dropped. The package
-throws `OutcomeUnknownException`. A queue that retries the job, with a new
+throws `OutcomeUnknownException`, and does the same for a 502 page, an empty
+reply or a wrong signature. A queue that retries the job, with a new
 ORDER, charges twice. Ask for status first.
 
 ### A cast is not a parser

@@ -107,4 +107,43 @@ class MerchantInfoTest extends TestCase
             (new MerchantInfo('', '王', ' '))->withPhone('359', '')->missing()
         );
     }
+
+    public function test_foreign_letters_keep_their_base(): void
+    {
+        foreach ([
+            'José Müller' => 'Jose Muller',
+            "Jose\u{0301}" => 'Jose',
+            'Рыбаков Пётр' => 'Rybakov Pyotr',
+            'Łukasz Ørsted Şahin' => 'Lukasz Orsted Sahin',
+            'Weiß' => 'Weiss',
+            'Щърков' => 'Shtarkov',
+        ] as $name => $expected) {
+            $this->assertSame($expected, Latin::convert($name));
+        }
+    }
+
+    /** Transliterated, it could be somebody else's address. */
+    public function test_an_email_that_is_not_latin_is_left_out(): void
+    {
+        foreach (['иван@abv.bg', 'a b@abv.bg', ' '] as $email) {
+            $info = new MerchantInfo($email, 'Ivan', 'Vitosha 1');
+
+            $this->assertArrayNotHasKey('email', $info->toArray());
+            $this->assertSame(['contact'], $info->missing());
+        }
+    }
+
+    public function test_a_phone_loses_its_leading_zeros(): void
+    {
+        $info = (new MerchantInfo(null, 'Ivan', 'Vitosha 1'))->withPhone('00359', '0893 999 888');
+
+        $this->assertSame(['cc' => '359', 'subscriber' => '893999888'], $info->toArray()['mobilePhone']);
+    }
+
+    public function test_a_field_added_later_wins_over_an_empty_one(): void
+    {
+        $info = (new MerchantInfo(null, 'Ivan', 'Vitosha 1'))->with('email', 'a@b.bg');
+
+        $this->assertSame('a@b.bg', $info->toArray()['email']);
+    }
 }

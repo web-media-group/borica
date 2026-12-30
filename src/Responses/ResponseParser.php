@@ -39,13 +39,17 @@ final class ResponseParser
     /** Some replies arrive as a JSON blob inside an HTML page. */
     private static function asEmbeddedJson(string $body): ?array
     {
-        if (preg_match('/\{.*\}/s', $body, $m) !== 1) {
-            return null;
+        // The flat object with our fields first: a page may have styles or
+        // scripts, and those have braces too.
+        foreach (['/\{[^{}]*"(?:ACTION|RC)"[^{}]*\}/s', '/\{.*\}/s'] as $pattern) {
+            $decoded = preg_match($pattern, $body, $m) === 1 ? json_decode($m[0], true) : null;
+
+            if (is_array($decoded)) {
+                return self::stringify($decoded);
+            }
         }
 
-        $decoded = json_decode($m[0], true);
-
-        return is_array($decoded) ? self::stringify($decoded) : null;
+        return null;
     }
 
     /** @return array<string, string>|null */
@@ -78,7 +82,8 @@ final class ResponseParser
             }
         }
 
-        return $out;
+        // Any page has "=" in it. Without these it is not an answer.
+        return isset($out['ACTION']) || isset($out['RC']) ? $out : [];
     }
 
     /**

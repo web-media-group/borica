@@ -118,8 +118,8 @@ picks the wrong record.
 - [ ] Signature covered by tests using the Appendix 1 examples
 - [ ] Callback verifies signature and terminal, then matches the stored request
 - [ ] Every attempt has its own ORDER; its NONCE is stored
-- [ ] The status check is scheduled when the payment starts, not when a callback
-      arrives, and handles "paid" too
+- [ ] A schedule asks about every pending payment, callback or not, and handles
+      "paid" too
 - [ ] A second successful payment for one order is returned or flagged
 - [ ] Token charges never retry by themselves after a lost connection
 - [ ] Callback route excluded from CSRF, throttled, not relying on the session

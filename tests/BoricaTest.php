@@ -400,7 +400,8 @@ class BoricaTest extends TestCase
             'CARD' => '4111111111111111', 'MERCH_TOKEN_ID' => 'tok',
         ]);
 
-        $this->assertSame(['ACTION', 'RC'], array_keys($response->loggable()));
+        $this->assertSame(['ACTION', 'RC'], array_values(array_intersect(array_keys($response->loggable()), ['ACTION', 'RC', 'P_SIGN', 'PAN'])));
+        $this->assertStringNotContainsString('411111', json_encode($response->loggable()));
     }
 
     /** Borica signs for every merchant with one key: a genuine reply to somebody else's terminal is not ours. */
@@ -599,5 +600,133 @@ class BoricaTest extends TestCase
         foreach ([['1', '00'], ['3', '-32'], ['3', '-21']] as [$action, $rc]) {
             $this->assertStringContainsString('checking', $this->fromBrowser(['ACTION' => $action, 'RC' => $rc])->customerMessage());
         }
+    }
+
+    /** A 502 after the card was charged used to look like an ordinary refusal. */
+    public function test_an_operation_without_a_verified_answer_is_an_unknown_outcome(): void
+    {
+        $answers = [
+            '<html>502 Bad Gateway</html>',
+            '',
+            '{"ACTION":"0","RC":"00","TERMINAL":"V1800001","P_SIGN":"AA"}',
+            '{"ACTION":"3","RC":"-17"}',
+        ];
+
+        foreach ($answers as $body) {
+            $borica = $this->borica(new class($body) implements HttpClient
+            {
+                public function __construct(private string $body) {}
+
+                public function post(string $url, array $fields): string
+                {
+                    return $this->body;
+                }
+            });
+
+            foreach ([
+                fn () => $borica->charge('tok', '000042', '1.00', 'x'),
+                fn () => $borica->complete('000042', '1.00', 'R', 'I'),
+                fn () => $borica->reverse('000042', '1.00', 'R', 'I'),
+                fn () => $borica->refund('000042', '1.00', 'R', 'I'),
+                fn () => $borica->revokeToken('tok', '000042'),
+            ] as $operation) {
+                try {
+                    $operation();
+                    $this->fail('Returned for: '.$body);
+                } catch (OutcomeUnknownException $e) {
+                    $this->assertFalse($e->response->isVerified());
+                }
+            }
+
+            $this->assertFalse($borica->status('000042', Trtype::SALE)->isVerified(), 'Asking again is safe.');
+        }
+    }
+
+    public function test_the_offset_is_the_shops_and_the_language_is_optional(): void
+    {
+        $before = date_default_timezone_get();
+        date_default_timezone_set('UTC');
+
+        try {
+            $fields = $this->borica()->registration('1', '000042', '1.00', 'x', $this->info());
+        } finally {
+            date_default_timezone_set($before);
+        }
+
+        $this->assertContains($fields['MERCH_GMT'], ['+02', '+03']);
+        $this->assertArrayNotHasKey('LANG', $fields);
+        $this->assertSame('EN', $this->borica()->registration('1', '000042', '1.00', 'x', $this->info(), language: 'en')['LANG']);
+
+        $this->expectException(BoricaException::class);
+        $this->borica()->registration('1', '000042', '1.00', 'x', $this->info(), language: 'DE');
+    }
+
+    public function test_the_token_stays_out_of_stack_traces(): void
+    {
+        $before = ini_set('zend.exception_ignore_args', '0');
+
+        try {
+            $this->borica($this->gateway([]))->charge('secret-token', '42', '1.00', 'x');
+            $this->fail('No exception.');
+        } catch (BoricaException $e) {
+            $this->assertStringNotContainsString('secret-token', print_r(array_column($e->getTrace(), 'args'), true));
+        } finally {
+            ini_set('zend.exception_ignore_args', (string) $before);
+        }
+    }
+
+    /** What is known to be wrong before sending is not an unknown outcome, and leaves no "request" in the log. */
+    public function test_a_misconfigured_package_sends_and_logs_nothing(): void
+    {
+        $log = new class implements Logs
+        {
+            public array $rows = [];
+
+            public function record(string $direction, array $fields, bool $verified = true): void
+            {
+                $this->rows[] = $direction;
+            }
+        };
+        $gateway = $this->gateway(['ACTION' => '0', 'RC' => '00']);
+        $refund = fn (Borica $borica) => $borica->refund('000042', '1.00', 'R', 'I');
+        $status = fn (Borica $borica) => $borica->status('000042', Trtype::SALE);
+
+        foreach ([
+            [[], null, $refund],
+            [['url' => ''], $gateway, $refund],
+            [['currency' => ''], $gateway, $refund],
+            [['terminal' => ''], $gateway, $status],
+            [['terminal' => ''], $gateway, fn (Borica $borica) => $borica->revokeToken('tok', '000042')],
+            [[], $gateway, fn (Borica $borica) => $borica->status('000042', '')],
+            [[], $gateway, fn (Borica $borica) => $borica->charge('tok', '000042', '0.004', 'x')],
+            [['timezone' => 'Sofia'], $gateway, fn (Borica $borica) => $borica->charge('tok', '000042', '1.00', 'x')],
+        ] as $i => [$config, $http, $call]) {
+            try {
+                $call(new Borica($config + $this->config(), $this->signer, $http, $log));
+                $this->fail('Sent: '.$i);
+            } catch (BoricaException $e) {
+                $this->assertNotInstanceOf(OutcomeUnknownException::class, $e, (string) $i);
+            }
+        }
+
+        $this->assertSame([], $gateway->received);
+        $this->assertSame([], $log->rows);
+    }
+
+    public function test_the_optional_settings_may_be_absent(): void
+    {
+        $config = array_diff_key($this->config(), array_flip(['merchant_url', 'email', 'country', 'backref_url']));
+        $fields = (new Borica(['timezone' => ''] + $config, $this->signer))->registration('1', '000042', '1.00', 'x', $this->info());
+
+        $this->assertArrayNotHasKey('BACKREF', $fields);
+        $this->assertContains($fields['MERCH_GMT'], ['+02', '+03']);
+    }
+
+    /** The README hands it to a queued job. */
+    public function test_a_response_survives_the_queue(): void
+    {
+        $response = $this->fromBrowser(['ACTION' => '0', 'RC' => '00']);
+
+        $this->assertEquals($response, unserialize(serialize($response)));
     }
 }

@@ -22,7 +22,7 @@ use IvoWmg\Borica\Support\Latin;
  * rejections in practice, so this builder keeps to the four and lets a caller
  * add more deliberately rather than by default.
  *
- * Every value is transliterated and stripped to ASCII: Cyrillic in these
+ * Every value but the e-mail is transliterated and stripped to ASCII: Cyrillic in these
  * fields is refused outright.
  */
 final class MerchantInfo
@@ -59,14 +59,14 @@ final class MerchantInfo
      * The cardholder's mobile phone, beside the e-mail or instead of it (pass
      * null for the e-mail then). One of the two is mandatory.
      *
-     * @param  string  $countryCode  "359", with or without the plus.
-     * @param  string  $subscriber  "893999888": the number without country code or leading zero.
+     * @param  string  $countryCode  "359", "+359" or "00359".
+     * @param  string  $subscriber  "893999888": the number without the country code. A leading zero is dropped.
      */
     public function withPhone(string $countryCode, string $subscriber): self
     {
         $phone = [
-            'cc' => preg_replace('/\D/', '', $countryCode) ?? '',
-            'subscriber' => preg_replace('/\D/', '', $subscriber) ?? '',
+            'cc' => ltrim(preg_replace('/\D/', '', $countryCode) ?? '', '0'),
+            'subscriber' => ltrim(preg_replace('/\D/', '', $subscriber) ?? '', '0'),
         ];
 
         $clone = clone $this;
@@ -101,12 +101,23 @@ final class MerchantInfo
     {
         $shipping = $this->shippingAddress ?? $this->billingAddress;
 
-        return array_filter([
-            'email' => Latin::convert($this->email, self::EMAIL_MAX),
+        return array_filter(array_replace([
+            'email' => $this->plainEmail(),
             'cardholderName' => Latin::convert($this->cardholderName, self::CARDHOLDER_NAME_MAX),
             'billAddrLine1' => Latin::convert($this->billingAddress, self::ADDRESS_MAX),
             'shipAddrLine1' => Latin::convert($shipping, self::ADDRESS_MAX),
-        ] + $this->extra, static fn (string|array $v): bool => $v !== '');
+        ], $this->extra), static fn (string|array $v): bool => $v !== '');
+    }
+
+    /**
+     * Never transliterated: "иван@abv.bg" would become "ivan@abv.bg", which
+     * may well be somebody else. Left out instead, and [[missing]] says so.
+     */
+    private function plainEmail(): string
+    {
+        $email = trim((string) $this->email);
+
+        return preg_match('/^[\x21-\x7E]{1,'.self::EMAIL_MAX.'}$/D', $email) === 1 ? $email : '';
     }
 
     /** The value for the M_INFO request field. */

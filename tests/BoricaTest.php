@@ -6,8 +6,10 @@ namespace IvoWmg\Borica\Tests;
 
 use IvoWmg\Borica\Borica;
 use IvoWmg\Borica\Exceptions\BoricaException;
+use IvoWmg\Borica\Exceptions\OutcomeUnknownException;
 use IvoWmg\Borica\HttpClient;
 use IvoWmg\Borica\MerchantInfo;
+use IvoWmg\Borica\Mpay;
 use IvoWmg\Borica\Responses\Response;
 use IvoWmg\Borica\Signature\SignatureBuilder;
 use IvoWmg\Borica\Trtype;
@@ -390,5 +392,129 @@ class BoricaTest extends TestCase
         ]);
 
         $this->assertSame(['ACTION', 'RC'], array_keys($response->loggable()));
+    }
+
+    /** Borica signs for every merchant with one key: a genuine reply to somebody else's terminal is not ours. */
+    public function test_a_reply_to_another_terminal_is_not_verified(): void
+    {
+        $paid = ['ACTION' => '0', 'RC' => '00'];
+
+        $this->assertTrue($this->fromBrowser($paid)->isSuccess());
+
+        foreach (['V9999999', ''] as $terminal) {
+            $foreign = $this->fromBrowser($paid + ['TERMINAL' => $terminal]);
+
+            $this->assertFalse($foreign->isVerified());
+            $this->assertFalse($foreign->isSuccess());
+        }
+    }
+
+    public function test_a_callback_is_tied_to_the_attempt_it_answers(): void
+    {
+        $request = $this->borica()->registration(Trtype::SALE, '000042', '1.00', 'x', $this->info());
+        $paid = ['ACTION' => '0', 'RC' => '00', 'NONCE' => $request['NONCE']];
+
+        $this->assertTrue($this->fromBrowser($paid)->answers($request));
+        $this->assertFalse($this->fromBrowser(['NONCE' => str_repeat('A', 32)] + $paid)->answers($request));
+        $this->assertFalse($this->fromBrowser(['AMOUNT' => '0.50'] + $paid)->answers($request));
+        $this->assertFalse($this->fromBrowser(['ORDER' => '000043'] + $paid)->answers($request));
+        $this->assertFalse($this->fromBrowser($paid)->answers(['NONCE' => ''] + $request), 'Not stored means not checked.');
+    }
+
+    public function test_a_field_sent_as_an_array_is_a_forgery(): void
+    {
+        $response = $this->borica()->response(['ORDER' => ['x'], 'RC' => '00', 'ACTION' => '0', 'P_SIGN' => 'AA']);
+
+        $this->assertFalse($response->isVerified());
+        $this->assertSame('', $response->order());
+    }
+
+    public function test_an_amount_that_is_not_a_plain_number_is_refused(): void
+    {
+        foreach (['10,50', '1 250.00', '1,250.00', 'abc', '', '-5', '1e3', "1.00\n"] as $amount) {
+            $gateway = $this->gateway(['ACTION' => '0', 'RC' => '00']);
+
+            try {
+                $this->borica($gateway)->complete('000042', $amount, 'R', 'I');
+                $this->fail('Accepted: '.$amount);
+            } catch (BoricaException) {
+                $this->assertSame([], $gateway->received);
+            }
+        }
+
+        $this->assertSame('40.67', $this->borica()->registration('1', '000042', '40.674', 'x', $this->info())['AMOUNT']);
+        $this->assertFalse($this->fromBrowser(['AMOUNT' => '10.00'])->matches('10,50', 'EUR'));
+    }
+
+    /** There is one attempt at each: a request that must fail is not sent. */
+    public function test_an_operation_without_its_mandatory_fields_is_not_sent(): void
+    {
+        foreach ([['42', '1.00', 'R', 'I'], ['000042', '1.00', '', 'I'], ['000042', '1.00', 'R', ' '], ['000042', '0.00', 'R', 'I']] as $arguments) {
+            $gateway = $this->gateway(['ACTION' => '0', 'RC' => '00']);
+
+            try {
+                $this->borica($gateway)->refund(...$arguments);
+                $this->fail('Sent: '.implode('|', $arguments));
+            } catch (BoricaException) {
+                $this->assertSame([], $gateway->received);
+            }
+        }
+    }
+
+    public function test_a_broken_connection_is_an_unknown_outcome(): void
+    {
+        $broken = new class implements HttpClient
+        {
+            public function post(string $url, array $fields): string
+            {
+                throw new \LogicException('timed out');
+            }
+        };
+
+        $this->expectException(OutcomeUnknownException::class);
+        $this->expectExceptionMessage('TRTYPE 1, ORDER 000042');
+
+        $this->borica($broken)->charge('tok', '000042', '1.00', 'x');
+    }
+
+    public function test_the_shop_number_follows_order_for_the_bank_statement(): void
+    {
+        $fields = $this->borica()->registration('1', '000035', '1.00', 'x', $this->info(), orderNumber: '2000035');
+        $this->assertSame('0000352000035', $fields['AD.CUST_BOR_ORDER_ID']);
+        $this->assertSame('000035', $fields['ORDER']);
+
+        $gateway = $this->gateway(['ACTION' => '0', 'RC' => '00']);
+        $this->borica($gateway)->refund('000035', '1.00', 'R', 'I', orderNumber: '2000035');
+        $this->assertSame('0000352000035', $gateway->received['AD.CUST_BOR_ORDER_ID']);
+
+        foreach (['1;2', 'Поръчка', '12345678901234567'] as $number) {
+            try {
+                $this->borica()->registration('1', '000035', '1.00', 'x', $this->info(), orderNumber: $number);
+                $this->fail('Accepted: '.$number);
+            } catch (BoricaException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function test_mpay_is_sent_only_when_asked_and_stays_out_of_the_signature(): void
+    {
+        $this->assertArrayNotHasKey('MPAY', $this->borica()->registration('1', '000042', '1.00', 'x', $this->info()));
+
+        $fields = $this->borica()->registration('1', '000042', '1.00', 'x', $this->info(), mpay: Mpay::GOOGLE_PAY);
+        $this->assertSame('G', $fields['MPAY']);
+        $this->assertSame(SignatureBuilder::requestSource($fields), end($this->signer->signed));
+
+        $this->expectException(BoricaException::class);
+        $this->borica()->registration('1', '000042', '1.00', 'x', $this->info(), mpay: 'X');
+    }
+
+    public function test_the_shopper_is_not_told_a_duplicate_was_approved(): void
+    {
+        $this->assertSame('Payment approved.', $this->fromBrowser(['ACTION' => '0', 'RC' => '00'])->customerMessage());
+
+        foreach ([['1', '00'], ['3', '-32'], ['3', '-21']] as [$action, $rc]) {
+            $this->assertStringContainsString('checking', $this->fromBrowser(['ACTION' => $action, 'RC' => $rc])->customerMessage());
+        }
     }
 }

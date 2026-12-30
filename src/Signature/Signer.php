@@ -20,6 +20,7 @@ final class Signer implements Signs
         private readonly string $privateKeyPath,
         private readonly string $publicKeyPath,
         private readonly ?string $privateKeyPassword = null,
+        private readonly ?string $nextPublicKeyPath = null,
     ) {}
 
     /** @return string Uppercase hex, ready for the P_SIGN field. */
@@ -48,18 +49,32 @@ final class Signer implements Signs
     }
 
     /**
+     * Borica replaces its key every few years. With the next one configured
+     * beside the current one, a reply signed with either passes and the
+     * switch needs nobody awake.
+     *
      * @param  string  $pSign  The P_SIGN field, uppercase hex.
      */
     public function verify(string $source, string $pSign): bool
     {
+        if ($this->verifyWith($this->publicKeyPath, $source, $pSign)) {
+            return true;
+        }
+
+        return ($this->nextPublicKeyPath ?? '') !== ''
+            && $this->verifyWith((string) $this->nextPublicKeyPath, $source, $pSign);
+    }
+
+    private function verifyWith(string $path, string $source, string $pSign): bool
+    {
         // The published public key is distributed as a certificate; some
         // merchants hold a bare PEM instead. openssl_pkey_get_public reads
         // either, so long as the file is actually there.
-        $contents = @file_get_contents($this->publicKeyPath);
+        $contents = @file_get_contents($path);
 
         if ($contents === false) {
             throw new SignatureException(
-                'Could not read the public key at '.$this->publicKeyPath.'. '
+                'Could not read the public key at '.$path.'. '
                 .'Verification must never be skipped when this file is missing: '
                 .'an unverified callback is an unauthenticated one.'
             );
@@ -69,7 +84,7 @@ final class Signer implements Signs
 
         if ($key === false) {
             throw new SignatureException(
-                'Could not parse the public key: '.(openssl_error_string() ?: 'unknown error')
+                'Could not parse the public key at '.$path.': '.(openssl_error_string() ?: 'unknown error')
             );
         }
 

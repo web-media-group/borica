@@ -127,9 +127,46 @@ final class Response
      */
     public function matches(string|float $amount, string $currency): bool
     {
+        // "10,50" would be read as 10.
+        if (! is_numeric($amount) || ! is_numeric($this->amount())) {
+            return false;
+        }
+
         return number_format((float) $this->amount(), 2, '.', '')
             === number_format((float) $amount, 2, '.', '')
             && strcasecmp($this->currency(), $currency) === 0;
+    }
+
+    /**
+     * Whether this callback answers that very request.
+     *
+     * Pass the fields [[Borica::registration]] returned, as you stored them:
+     * TERMINAL, TRTYPE, ORDER, NONCE, AMOUNT, CURRENCY. The signature proves
+     * who sent the reply, and ORDER repeats; the NONCE is what ties it to one
+     * attempt. False if any of them was not stored.
+     *
+     * For callbacks. An answer to a status check has a TRTYPE and a NONCE of
+     * its own: use [[matches]] there.
+     *
+     * @param  array<string, mixed>  $request
+     */
+    public function answers(array $request): bool
+    {
+        foreach (['TERMINAL', 'TRTYPE', 'ORDER', 'NONCE'] as $field) {
+            $sent = (string) ($request[$field] ?? '');
+
+            if ($sent === '' || strcasecmp($sent, (string) $this->get($field)) !== 0) {
+                return false;
+            }
+        }
+
+        return $this->verified
+            && $this->matches((string) ($request['AMOUNT'] ?? ''), (string) ($request['CURRENCY'] ?? ''));
+    }
+
+    public function terminal(): string
+    {
+        return (string) ($this->data['TERMINAL'] ?? '');
     }
 
     public function action(): string
@@ -145,6 +182,19 @@ final class Response
     public function message(): string
     {
         return ResponseCode::describe($this->rc());
+    }
+
+    /**
+     * What to tell the shopper. Prefer it to [[ResponseCode::customerMessage]]:
+     * the RC alone calls a duplicate "approved" when ACTION says otherwise.
+     */
+    public function customerMessage(): string
+    {
+        $undecided = ! $this->verified
+            || $this->isDuplicate()
+            || (ResponseCode::isSuccess($this->rc()) && ! $this->isSuccess());
+
+        return $undecided ? ResponseCode::CHECKING_MESSAGE : ResponseCode::customerMessage($this->rc());
     }
 
     public function order(): string

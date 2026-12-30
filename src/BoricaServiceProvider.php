@@ -23,6 +23,7 @@ class BoricaServiceProvider extends ServiceProvider
                 privateKeyPath: (string) $config['private_key'],
                 publicKeyPath: (string) $config['public_key'],
                 privateKeyPassword: (string) $config['private_key_password'],
+                nextPublicKeyPath: (string) ($config['public_key_next'] ?? ''),
             );
         });
 

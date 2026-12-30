@@ -32,6 +32,8 @@ return [
      */
     'private_key' => env('BORICA_PRIVATE_KEY', ''),
     'public_key' => env('BORICA_PUBLIC_KEY', ''),
+    // Borica's next key, while they are replacing the current one. Both are accepted.
+    'public_key_next' => env('BORICA_PUBLIC_KEY_NEXT', ''),
     'private_key_password' => env('BORICA_PRIVATE_KEY_PASSWORD', ''),
 
     /*

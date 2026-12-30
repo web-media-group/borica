@@ -19,7 +19,7 @@ final class Redactor
         'ACTION', 'RC', 'STATUSMSG', 'APPROVAL', 'RRN', 'INT_REF', 'PARES_STATUS', 'ECI',
         'TIMESTAMP', 'NONCE', 'MK_TOKEN', 'MERCH_TRAN_STATE', 'MERCH_RN_ID', 'CARD_BRAND',
         'BACKREF', 'LANG', 'AD.CUST_BOR_ORDER_ID',
-        'AUTH_STEP_RES', 'TRAN_DATE',
+        'AUTH_STEP_RES', 'TRAN_DATE', 'MPAY',
     ];
 
     /**

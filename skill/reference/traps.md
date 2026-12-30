@@ -58,7 +58,8 @@ openssl refuses. Use the `.cer`.
 The current keys, test and live, are valid from 25.08.2026 to 24.08.2029. When it is replaced
 and yours is not, every callback fails verification, and a shop that fails
 closed stops taking card payments. Put the date in a calendar and check the
-installed file: `openssl x509 -in apgw.cer -noout -enddate`.
+installed file: `openssl x509 -in apgw.cer -noout -enddate`. During a change the
+package accepts two keys: `BORICA_PUBLIC_KEY_NEXT`.
 
 ---
 
@@ -82,6 +83,12 @@ LIMIT 1
 Truncation is only safe because the gateway reconciles about 30 days back. Two
 orders can share a remainder, but not inside one window unless the shop takes a
 million orders a month.
+
+### One ORDER per attempt, not per order
+
+It must be unique for the terminal for 24 hours. A customer who fails and tries
+again with the same number may be refused as a duplicate, and a status check
+cannot tell the attempts apart. Number the payment attempts, not the orders.
 
 ### Anything else numbering into that space will collide
 
@@ -232,6 +239,14 @@ months. Two production systems carried contradictory descriptions for it —
 "session expired" in one, "reversed transaction" in another — which is what
 happens when a table is filled in from guesswork rather than from traffic.
 
+### A valid signature does not mean the payment was yours
+
+Borica has one key for all merchants. Someone with a terminal of their own can
+pay themselves 25.00 with your ORDER and post the genuinely signed reply to your
+callback. Compare TERMINAL to yours, and ORDER, NONCE, TRTYPE, AMOUNT and
+CURRENCY to the request you stored. The package does the first in `response()`
+and the rest in `answers()`.
+
 ### A valid signature says nothing about the amount
 
 It proves the message came from Borica. It does not prove the message concerns
@@ -252,6 +267,17 @@ and as a query string. Parse defensively in that order.
 
 Callbacks duplicate and arrive late. A decline landing after a success must not
 cancel the order, refund the wallet and email the customer.
+
+### A lost connection is not a refusal
+
+The gateway may have charged the card before the line dropped. The package
+throws `OutcomeUnknownException`. A queue that retries the job, with a new
+ORDER, charges twice. Ask for status first.
+
+### A cast is not a parser
+
+`(float) "23,40"` is 23. On a completion that captures 23.00 and spends the only
+attempt. Refuse anything but digits and a dot.
 
 ### Idempotency is not optional
 

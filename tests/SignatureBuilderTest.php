@@ -34,7 +34,10 @@ class SignatureBuilderTest extends TestCase
         $this->assertSame($expected, $source);
     }
 
-    /** Appendix 1, §9.2 — the response example, including its two empty fields. */
+    /**
+     * Appendix 1, §9.2 — the response example, including its two empty fields.
+     * The document prints it without the final dash; Table 10 requires one.
+     */
     public function test_it_reproduces_the_official_response_example(): void
     {
         $expected = '112006S975398V18000011149.003BGN6154744120286012531521697E2F39EFCA1CAF1--'

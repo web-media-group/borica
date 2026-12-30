@@ -47,6 +47,9 @@ final class ResponseCode
      */
     public const DUPLICATE = ['-21', '-32'];
 
+    /** For the shopper, while nobody knows yet. */
+    public const CHECKING_MESSAGE = 'We are checking your payment. Please do not pay again.';
+
     /** @var array<string, string> */
     private const DESCRIPTIONS = [
         '00' => 'Approved',
@@ -228,7 +231,7 @@ final class ResponseCode
         return match (true) {
             self::isSuccess($rc) => 'Payment approved.',
             self::isInProgress($rc) => 'The payment is still being processed. Please wait a moment.',
-            self::isDuplicate($rc) => 'This payment has already been processed.',
+            self::isDuplicate($rc) => self::CHECKING_MESSAGE,
             $rc === '-19', $rc === '65', $rc === '1A' => 'Your bank could not confirm the payment. Please try again.',
             $rc === '-20' => 'The payment session expired. Please try again.',
             $rc === '-25' => 'The payment was cancelled.',

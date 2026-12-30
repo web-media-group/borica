@@ -47,8 +47,8 @@ which is a different string from `-`. This is a real bug that shipped.
 
 ## Use the package rather than rewriting this
 
-`ivo-wmg/borica` implements the above with the two worked examples from
-Appendix 1 as tests. Prefer it:
+`ivo-wmg/borica` implements the above, tested against the worked examples
+in Appendix 1. Prefer it:
 
 ```php
 use IvoWmg\Borica\Signature\SignatureBuilder;
@@ -84,8 +84,9 @@ picks the wrong record.
 
 1. **Verify the signature on every callback, and refuse to proceed without the
    public key.** A missing key must be an error, never a skipped check.
-2. **A valid signature proves the sender, not the amount.** Compare AMOUNT and
-   CURRENCY against what you asked for. Without it, a genuinely signed response
+2. **A valid signature proves the sender, not the payment.** Borica signs for
+   all merchants with one key: compare TERMINAL to yours, and ORDER, NONCE,
+   TRTYPE, AMOUNT and CURRENCY to the stored request (`$response->answers()`). Without it, a genuinely signed response
    for 1.00 authorizes an order of 100.00.
 3. **Return from the callback immediately.** Verify, dispatch a job, redirect.
    Database writes and emails in the HTTP request will time out and Borica will
@@ -115,7 +116,10 @@ picks the wrong record.
 
 - [ ] Sale or pre-auth decided, and the completion path built if pre-auth
 - [ ] Signature covered by tests using the Appendix 1 examples
-- [ ] Callback verifies signature, then amount, then currency
+- [ ] Callback verifies signature and terminal, then matches the stored request
+- [ ] Every attempt has its own ORDER; its NONCE is stored
+- [ ] Token charges never retry by themselves after a lost connection
+- [ ] Callback route excluded from CSRF, throttled, not relying on the session
 - [ ] Callback returns inside a few milliseconds; work happens in a job
 - [ ] Order lookup handles six-digit truncation and scopes to 30 days
 - [ ] Only positive RCs cancel at once; negative ones and duplicates wait

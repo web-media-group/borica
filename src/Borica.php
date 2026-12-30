@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace IvoWmg\Borica;
 
 use IvoWmg\Borica\Exceptions\BoricaException;
+use IvoWmg\Borica\Exceptions\OutcomeUnknownException;
 use IvoWmg\Borica\Logging\Logs;
 use IvoWmg\Borica\Logging\Redactor;
 use IvoWmg\Borica\Responses\Response;
 use IvoWmg\Borica\Responses\ResponseParser;
 use IvoWmg\Borica\Signature\SignatureBuilder;
 use IvoWmg\Borica\Signature\Signs;
+use Throwable;
 
 /**
  * The gateway.
@@ -38,6 +40,12 @@ class Borica
      * The cardholder data is not optional: name and e-mail are mandatory since
      * v5.0 of the specification, the address since v7.0.
      *
+     * Keep the returned ORDER and NONCE with the payment: they are how the
+     * callback is matched to it. See [[Response::answers]].
+     *
+     * @param  string|null  $orderNumber  The shop's own order number, up to 16
+     *                                    characters, for the bank statement.
+     * @param  string|null  $mpay  Which payment methods to show, from [[Mpay]].
      * @return array<string, string> POST these to the gateway URL.
      */
     public function registration(
@@ -47,8 +55,20 @@ class Borica
         string $description,
         MerchantInfo $info,
         ?string $backref = null,
+        ?string $orderNumber = null,
+        ?string $mpay = null,
     ): array {
-        return $this->logged($this->signed($this->baseFields($trtype, $order, $amount, $description, $info, $backref)));
+        $fields = $this->baseFields($trtype, $order, $amount, $description, $info, $backref, $orderNumber);
+
+        if ($mpay !== null) {
+            if (! in_array($mpay, Mpay::ALL, true)) {
+                throw new BoricaException('MPAY must be one of '.implode(', ', Mpay::ALL).', got "'.$mpay.'". See Mpay.');
+            }
+
+            $fields['MPAY'] = $mpay;
+        }
+
+        return $this->logged($this->signed($fields));
     }
 
     /**
@@ -67,8 +87,9 @@ class Borica
         MerchantInfo $info,
         ?string $backref = null,
         ?string $merchantReference = null,
+        ?string $orderNumber = null,
     ): array {
-        $fields = $this->baseFields(Trtype::SALE, $order, $amount, $description, $info, $backref);
+        $fields = $this->baseFields(Trtype::SALE, $order, $amount, $description, $info, $backref, $orderNumber);
 
         $fields['MK_TOKEN'] = 'MERCH';
         $fields['MERCH_TRAN_STATE'] = 'S';
@@ -84,6 +105,9 @@ class Borica
      *
      * The token goes into the signature length-prefixed. Signing this with the
      * bare dash that every other request uses is answered RC -17.
+     *
+     * @throws OutcomeUnknownException when the connection breaks: the customer
+     *                                 may have been charged. Do not retry.
      */
     public function charge(
         string $token,
@@ -92,8 +116,11 @@ class Borica
         string $description,
         ?MerchantInfo $info = null,
         ?string $merchantReference = null,
+        ?string $orderNumber = null,
     ): Response {
-        $fields = $this->baseFields(Trtype::SALE, $order, $amount, $description, $info);
+        $this->required(['MERCH_TOKEN_ID' => $token]);
+
+        $fields = $this->baseFields(Trtype::SALE, $order, $amount, $description, $info, null, $orderNumber);
 
         $fields['MERCH_TOKEN_ID'] = $token;
         $fields['MERCH_TRAN_STATE'] = 'M';
@@ -111,10 +138,10 @@ class Borica
      * One attempt per authorization, within 30 days, and a failed one counts:
      * after it the customer has to authorize again.
      */
-    public function complete(string $order, string $amount, string $rrn, string $internalReference, ?string $description = null): Response
+    public function complete(string $order, string $amount, string $rrn, string $internalReference, ?string $description = null, ?string $orderNumber = null): Response
     {
         return $this->send($this->signed(
-            $this->managementFields(Trtype::COMPLETE, $order, $amount, $rrn, $internalReference, $description)
+            $this->managementFields(Trtype::COMPLETE, $order, $amount, $rrn, $internalReference, $description, $orderNumber)
         ));
     }
 
@@ -122,10 +149,10 @@ class Borica
      * Release a pre-authorization. Must carry the full authorized amount.
      * One attempt, within 30 days, whether or not it succeeds.
      */
-    public function reverse(string $order, string $amount, string $rrn, string $internalReference, ?string $token = null, ?string $description = null): Response
+    public function reverse(string $order, string $amount, string $rrn, string $internalReference, ?string $token = null, ?string $description = null, ?string $orderNumber = null): Response
     {
         return $this->send($this->signed(
-            $this->managementFields(Trtype::REVERSAL, $order, $amount, $rrn, $internalReference, $description),
+            $this->managementFields(Trtype::REVERSAL, $order, $amount, $rrn, $internalReference, $description, $orderNumber),
             $token
         ));
     }
@@ -138,10 +165,10 @@ class Borica
      * specification's Table 3 suggests otherwise, but the gateway rejects the
      * tokenized form here. Established by trying both.
      */
-    public function refund(string $order, string $amount, string $rrn, string $internalReference, ?string $description = null): Response
+    public function refund(string $order, string $amount, string $rrn, string $internalReference, ?string $description = null, ?string $orderNumber = null): Response
     {
         return $this->send($this->signed(
-            $this->managementFields(Trtype::REFUND, $order, $amount, $rrn, $internalReference, $description)
+            $this->managementFields(Trtype::REFUND, $order, $amount, $rrn, $internalReference, $description, $orderNumber)
         ));
     }
 
@@ -159,6 +186,8 @@ class Borica
      */
     public function status(string $order, string $originalTrtype): Response
     {
+        $this->validOrder($order);
+
         $fields = [
             'TERMINAL' => $this->config['terminal'],
             'TRTYPE' => Trtype::STATUS_CHECK,
@@ -173,6 +202,9 @@ class Borica
     /** Withdraw a stored credential — when a subscription ends. */
     public function revokeToken(string $token, string $order): Response
     {
+        $this->validOrder($order);
+        $this->required(['MERCH_TOKEN_ID' => $token]);
+
         $fields = [
             'TERMINAL' => $this->config['terminal'],
             'TRTYPE' => Trtype::TOKEN_REVOKE,
@@ -195,6 +227,11 @@ class Borica
      * has lost its public key must fail loudly rather than accept payments it
      * cannot check.
      *
+     * A reply to another terminal is not verified either, however genuine its
+     * signature: Borica signs for every merchant with the same key, so anyone
+     * with a terminal of their own could pay themselves and post the result
+     * here. Which payment it answers is still for you: [[Response::answers]].
+     *
      * @param  array<string, mixed>  $data
      */
     public function response(array $data): Response
@@ -208,17 +245,35 @@ class Borica
     /** @param  array<string, mixed>  $data */
     private function verified(array $data, bool $direct = false): Response
     {
+        // Borica sends plain strings. ORDER[]=x is somebody else.
+        $plain = array_filter($data, static fn ($v): bool => $v === null || is_scalar($v));
+        $forged = count($plain) !== count($data);
+        $data = $plain;
+
         $pSign = (string) ($data['P_SIGN'] ?? '');
 
-        if ($pSign === '') {
+        if ($forged || $pSign === '') {
             return new Response($data, false, $direct);
         }
 
         return new Response(
             $data,
-            $this->signer->verify(SignatureBuilder::responseSource($data), $pSign),
+            $this->signer->verify(SignatureBuilder::responseSource($data), $pSign) && $this->isOurs($data, $direct),
             $direct
         );
+    }
+
+    /**
+     * A direct answer came over our own connection, and an early refusal may
+     * leave TERMINAL out. A callback has no such excuse.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function isOurs(array $data, bool $direct): bool
+    {
+        $terminal = (string) ($data['TERMINAL'] ?? '');
+
+        return ($direct && $terminal === '') || $terminal === (string) $this->config['terminal'];
     }
 
     // ── Internals ────────────────────────────────────────────────────────────
@@ -231,13 +286,9 @@ class Borica
         string $description,
         ?MerchantInfo $info,
         ?string $backref = null,
+        ?string $orderNumber = null,
     ): array {
-        if (! OrderReference::isValid($order)) {
-            throw new BoricaException(
-                'ORDER must be exactly six digits, got "'.$order.'". '
-                .'Use OrderReference::fromId() and plan the reverse lookup — see the README.'
-            );
-        }
+        $this->validOrder($order);
 
         $fields = [
             'TERMINAL' => $this->config['terminal'],
@@ -245,7 +296,7 @@ class Borica
             'AMOUNT' => $this->amount($amount),
             'CURRENCY' => $this->config['currency'],
             'ORDER' => $order,
-            'DESC' => mb_substr($description, 0, 50),
+            'DESC' => mb_substr(trim($description), 0, 50),
             'MERCHANT' => $this->config['merchant_id'],
             'MERCH_NAME' => $this->config['merchant_name'],
             'MERCH_URL' => $this->config['merchant_url'],
@@ -254,12 +305,14 @@ class Borica
             'MERCH_GMT' => substr(date('O'), 0, 3),
             'BACKREF' => $backref ?: $this->config['backref_url'],
             'ADDENDUM' => 'AD,TD',
-            'AD.CUST_BOR_ORDER_ID' => $order,
+            'AD.CUST_BOR_ORDER_ID' => $this->statementReference($order, $orderNumber),
             // Generated at submit, never at render: the gateway allows fifteen
             // minutes of drift and a page left open blows past it (RC -20).
             'TIMESTAMP' => $this->timestamp(),
             'NONCE' => $this->nonce(),
         ];
+
+        $this->required(array_intersect_key($fields, array_flip(['TERMINAL', 'MERCHANT', 'DESC'])));
 
         if ($info instanceof MerchantInfo) {
             $fields['M_INFO'] = $info->encode();
@@ -276,7 +329,14 @@ class Borica
         string $rrn,
         string $internalReference,
         ?string $description,
+        ?string $orderNumber,
     ): array {
+        $this->validOrder($order);
+
+        if ((float) $this->amount($amount) === 0.0) {
+            throw new BoricaException('AMOUNT must be more than zero, got "'.$amount.'".');
+        }
+
         $fields = [
             'TERMINAL' => $this->config['terminal'],
             'TRTYPE' => $trtype,
@@ -289,10 +349,13 @@ class Borica
             'MERCHANT' => $this->config['merchant_id'],
             'MERCH_NAME' => $this->config['merchant_name'],
             'ADDENDUM' => 'AD,TD',
-            'AD.CUST_BOR_ORDER_ID' => $order,
+            'AD.CUST_BOR_ORDER_ID' => $this->statementReference($order, $orderNumber),
             'TIMESTAMP' => $this->timestamp(),
             'NONCE' => $this->nonce(),
         ];
+
+        // There is one attempt. Do not spend it on a request that must fail.
+        $this->required(array_intersect_key($fields, array_flip(['TERMINAL', 'MERCHANT', 'RRN', 'INT_REF'])));
 
         return array_filter($fields, static fn ($v): bool => $v !== '' && $v !== null);
     }
@@ -322,7 +385,16 @@ class Borica
             );
         }
 
-        $body = $this->http->post((string) $this->config['url'], $fields);
+        try {
+            $body = $this->http->post((string) $this->config['url'], $fields);
+        } catch (Throwable $e) {
+            throw new OutcomeUnknownException(
+                'No answer from the gateway for TRTYPE '.$fields['TRTYPE'].', ORDER '.$fields['ORDER'].'. '
+                .'It may have been carried out: ask for status, do not send it again. '.$e->getMessage(),
+                0,
+                $e
+            );
+        }
 
         $data = ResponseParser::parse($body);
         $response = $this->verified($data, direct: true);
@@ -344,10 +416,59 @@ class Borica
         return $fields;
     }
 
-    /** Two decimals, dot separator. RC -10 otherwise. */
+    /**
+     * Two decimals, dot separator. RC -10 otherwise.
+     *
+     * More decimals are rounded, for schemas that store three. Anything that
+     * is not a plain number is refused: a cast would turn "23,40" into 23.00
+     * and "1 250.00" into 1.00, and the gateway would accept both.
+     */
     private function amount(string $amount): string
     {
+        if (preg_match('/^\d+(\.\d+)?$/D', $amount) !== 1) {
+            throw new BoricaException('AMOUNT must be digits with a dot, like "23.40"; got "'.$amount.'".');
+        }
+
         return number_format((float) $amount, 2, '.', '');
+    }
+
+    private function validOrder(string $order): void
+    {
+        if (! OrderReference::isValid($order)) {
+            throw new BoricaException(
+                'ORDER must be exactly six digits, got "'.$order.'". '
+                .'Use OrderReference::fromId() and plan the reverse lookup — see the README.'
+            );
+        }
+    }
+
+    /** @param array<string, mixed> $fields */
+    private function required(array $fields): void
+    {
+        foreach ($fields as $name => $value) {
+            if (trim((string) $value) === '') {
+                throw new BoricaException($name.' is mandatory and is empty. Nothing was sent.');
+            }
+        }
+    }
+
+    /**
+     * What the bank statement shows: ORDER, then the shop's own number, which
+     * is the only place the full one survives.
+     */
+    private function statementReference(string $order, ?string $orderNumber): string
+    {
+        if ($orderNumber === null || $orderNumber === '') {
+            return $order;
+        }
+
+        if (preg_match('/^[\x20-\x3A\x3C-\x7E]{1,16}$/D', $orderNumber) !== 1) {
+            throw new BoricaException(
+                'The order number may have up to 16 digits, Latin letters and symbols, without ";"; got "'.$orderNumber.'".'
+            );
+        }
+
+        return $order.$orderNumber;
     }
 
     /** UTC. Fifteen minutes of tolerance, per the interface document. */

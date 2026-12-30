@@ -17,10 +17,14 @@ use IvoWmg\Borica\Trtype;
  */
 final class Response
 {
-    /** @param array<string, mixed> $data */
+    /**
+     * @param  array<string, mixed>  $data
+     * @param  bool  $direct  The answer to a server-to-server call, not a callback.
+     */
     public function __construct(
         private readonly array $data,
         private readonly bool $verified,
+        private readonly bool $direct = false,
     ) {}
 
     /** Whether P_SIGN checked out. Nothing below means anything without this. */
@@ -57,21 +61,30 @@ final class Response
     }
 
     /**
-     * A refusal by the issuer, which will not change. Safe to cancel on.
+     * A refusal which will not change. Safe to act on.
      *
-     * False for every negative code, "authentication failed" included: the
-     * customer can still go back and pay. Those need [[needsStatusCheck]].
+     * On a callback only the issuer's codes qualify. Negative ones do not,
+     * "authentication failed" included: the customer can still go back and
+     * pay. Those need [[needsStatusCheck]].
+     *
+     * On the direct answer to a completion, reversal, refund or token charge
+     * nobody can go back, so most negative codes are final too.
      */
     public function isFinalFailure(): bool
     {
         return $this->verified
             && ! in_array($this->action(), ResponseCode::ACTION_UNDECIDED, true)
-            && ResponseCode::isFinalFailure($this->rc());
+            && ($this->direct && $this->get('TRTYPE') !== Trtype::STATUS_CHECK
+                ? ResponseCode::isDirectRefusal($this->rc())
+                : ResponseCode::isFinalFailure($this->rc()));
     }
 
     /**
-     * Neither paid nor refused for good: ask TRTYPE 90, no earlier than sixteen
+     * Neither done nor refused for good: ask TRTYPE 90, no earlier than sixteen
      * minutes after the original request, and decide with [[isSettledFailure]].
+     *
+     * The 24 hours the gateway remembers count from the operation itself, so a
+     * refund on day five is looked up as a refund, not as the original sale.
      */
     public function needsStatusCheck(): bool
     {
@@ -114,9 +127,46 @@ final class Response
      */
     public function matches(string|float $amount, string $currency): bool
     {
+        // "10,50" would be read as 10.
+        if (! is_numeric($amount) || ! is_numeric($this->amount())) {
+            return false;
+        }
+
         return number_format((float) $this->amount(), 2, '.', '')
             === number_format((float) $amount, 2, '.', '')
             && strcasecmp($this->currency(), $currency) === 0;
+    }
+
+    /**
+     * Whether this callback answers that very request.
+     *
+     * Pass the fields [[Borica::registration]] returned, as you stored them:
+     * TERMINAL, TRTYPE, ORDER, NONCE, AMOUNT, CURRENCY. The signature proves
+     * who sent the reply, and ORDER repeats; the NONCE is what ties it to one
+     * attempt. False if any of them was not stored.
+     *
+     * For callbacks. An answer to a status check has a TRTYPE and a NONCE of
+     * its own: use [[matches]] there.
+     *
+     * @param  array<string, mixed>  $request
+     */
+    public function answers(array $request): bool
+    {
+        foreach (['TERMINAL', 'TRTYPE', 'ORDER', 'NONCE'] as $field) {
+            $sent = (string) ($request[$field] ?? '');
+
+            if ($sent === '' || strcasecmp($sent, (string) $this->get($field)) !== 0) {
+                return false;
+            }
+        }
+
+        return $this->verified
+            && $this->matches((string) ($request['AMOUNT'] ?? ''), (string) ($request['CURRENCY'] ?? ''));
+    }
+
+    public function terminal(): string
+    {
+        return (string) ($this->data['TERMINAL'] ?? '');
     }
 
     public function action(): string
@@ -132,6 +182,19 @@ final class Response
     public function message(): string
     {
         return ResponseCode::describe($this->rc());
+    }
+
+    /**
+     * What to tell the shopper. Prefer it to [[ResponseCode::customerMessage]]:
+     * the RC alone calls a duplicate "approved" when ACTION says otherwise.
+     */
+    public function customerMessage(): string
+    {
+        $undecided = ! $this->verified
+            || $this->isDuplicate()
+            || (ResponseCode::isSuccess($this->rc()) && ! $this->isSuccess());
+
+        return $undecided ? ResponseCode::CHECKING_MESSAGE : ResponseCode::customerMessage($this->rc());
     }
 
     public function order(): string

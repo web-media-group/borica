@@ -33,11 +33,11 @@ final class MerchantInfo
 
     public const EMAIL_MAX = 254;
 
-    /** @var array<string, string> */
+    /** @var array<string, string|array<string, string>> */
     private array $extra = [];
 
     public function __construct(
-        private readonly string $email,
+        private readonly ?string $email,
         private readonly string $cardholderName,
         private readonly string $billingAddress,
         private readonly ?string $shippingAddress = null,
@@ -55,7 +55,48 @@ final class MerchantInfo
         return $clone;
     }
 
-    /** @return array<string, string> */
+    /**
+     * The cardholder's mobile phone, beside the e-mail or instead of it (pass
+     * null for the e-mail then). One of the two is mandatory.
+     *
+     * @param  string  $countryCode  "359", with or without the plus.
+     * @param  string  $subscriber  "893999888": the number without country code or leading zero.
+     */
+    public function withPhone(string $countryCode, string $subscriber): self
+    {
+        $phone = [
+            'cc' => preg_replace('/\D/', '', $countryCode) ?? '',
+            'subscriber' => preg_replace('/\D/', '', $subscriber) ?? '',
+        ];
+
+        $clone = clone $this;
+
+        if ($phone['cc'] !== '' && $phone['subscriber'] !== '') {
+            $clone->extra['mobilePhone'] = $phone;
+        }
+
+        return $clone;
+    }
+
+    /**
+     * What the specification requires and this does not have, once everything
+     * that is not Latin has been converted or dropped. Check it before sending
+     * the customer to the bank: the package sends what it was given.
+     *
+     * @return list<string> Any of "contact", "cardholderName", "address".
+     */
+    public function missing(): array
+    {
+        $sent = $this->toArray();
+
+        return array_keys(array_filter([
+            'contact' => ! isset($sent['email']) && ! isset($sent['mobilePhone']),
+            'cardholderName' => ! isset($sent['cardholderName']),
+            'address' => ! isset($sent['billAddrLine1']) && ! isset($sent['shipAddrLine1']),
+        ]));
+    }
+
+    /** @return array<string, string|array<string, string>> */
     public function toArray(): array
     {
         $shipping = $this->shippingAddress ?? $this->billingAddress;
@@ -65,7 +106,7 @@ final class MerchantInfo
             'cardholderName' => Latin::convert($this->cardholderName, self::CARDHOLDER_NAME_MAX),
             'billAddrLine1' => Latin::convert($this->billingAddress, self::ADDRESS_MAX),
             'shipAddrLine1' => Latin::convert($shipping, self::ADDRESS_MAX),
-        ] + $this->extra, static fn (string $v): bool => $v !== '');
+        ] + $this->extra, static fn (string|array $v): bool => $v !== '');
     }
 
     /** The value for the M_INFO request field. */

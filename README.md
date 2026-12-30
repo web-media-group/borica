@@ -5,8 +5,9 @@ a written record of the failures the specification does not warn about.
 
 Two production integrations reached the same conclusions independently, one a
 shop on pre-authorization, one a subscription service on tokenized recurring
-payments. The protocol layer here is tested byte-for-byte against the worked
-examples in Appendix 1 of P-OM-41 v7.0.
+payments. The signed strings are tested against the specification (P-OM-41
+v7.0): the request example byte for byte, the response example except for its
+final dash, which the document omits there and requires in Table 10.
 
 The repository holds three things:
 
@@ -56,6 +57,12 @@ Keys belong outside the repository and outside the web root. The public key is
 Borica's, used to verify their callbacks; the private key is yours, used to
 sign your requests.
 
+Take the `.cer` from Borica's pack, not the `.pem`: the one in the 2029 packs
+is UTF-16 and openssl cannot read it. Their key expires (test and live on
+24.08.2029) and verification stops when it is replaced. When Borica announces
+the next one, put it in `BORICA_PUBLIC_KEY_NEXT`: both are accepted, so nothing
+stops on the day. If you published the config before, add `public_key_next`.
+
 ---
 
 ## The part worth reading
@@ -94,9 +101,12 @@ use IvoWmg\Borica\OrderReference;
 use IvoWmg\Borica\MerchantInfo;
 use IvoWmg\Borica\Trtype;
 
+// One row per ATTEMPT, not per order: ORDER must be unique for 24 hours.
+$payment = $order->payments()->create();
+
 $fields = Borica::registration(
     trtype: Trtype::PREAUTH,                       // or Trtype::SALE
-    order: OrderReference::fromId($order->id),
+    order: OrderReference::fromId($payment->id),
     amount: '25.00',
     description: 'Order '.$order->number,
     info: new MerchantInfo(
@@ -104,34 +114,101 @@ $fields = Borica::registration(
         cardholderName: $order->customer_name,     // transliterated for you
         billingAddress: $order->address,
     ),
+    orderNumber: $order->number,                   // optional, for the bank statement
 );
+
+$payment->update([
+    'borica_order' => $fields['ORDER'],
+    'borica_nonce' => $fields['NONCE'],
+    'borica_request' => Arr::only($fields, ['TERMINAL', 'TRTYPE', 'ORDER', 'NONCE', 'AMOUNT', 'CURRENCY']),
+]);
 ```
+
+A customer who fails and tries again needs a new ORDER. With the same one the
+gateway may call it a duplicate, and a status check cannot say which attempt it
+is about. If anything else pays through the terminal (gift cards,
+subscriptions), give it a row in the same table, or the numbers collide.
+
+`amount` is digits with a dot. `"23,40"` throws; it is not guessed at.
+
+`orderNumber` is added after the six digits in `AD.CUST_BOR_ORDER_ID` and
+reaches the bank statement: order 2000035 with ORDER `000035` shows there as
+`0000352000035`. Up to 16 digits, Latin letters and symbols, no `;`. Complete,
+reverse, refund and charge take it too.
 
 `info` is required: the gateway wants a name and an e-mail since v5.0 of the
 specification and an address since v7.0. The package does not reject blank
-values, so make sure your checkout collects all three.
+values; `$info->missing()` names what is absent, so check it at checkout. A
+phone can replace the e-mail: `(new MerchantInfo(null, $name, $address))->withPhone('359', '893999888')`.
 
 `$fields` is an array to POST to the gateway from an auto-submitting form. The
 browser goes to the bank; your callback hears the result.
+
+### Google Pay and Apple Pay
+
+Without any setting the bank's page shows whatever is enabled for your
+terminal, wallets included; the bank enables them. To choose, pass `mpay` to
+`registration()`:
+
+| | |
+|---|---|
+| `Mpay::CARD_ONLY` | the card form, no wallets |
+| `Mpay::WALLETS_ONLY` | wallets, no card form |
+| `Mpay::GOOGLE_PAY` | only Google Pay, for a button on your own checkout |
+| `Mpay::APPLE_PAY` | only Apple Pay, likewise |
+
+The meanings are from Borica's wallet appendix, P-OM-41-3 v1.0. With Apple Pay
+on a desktop the page shows a QR code to scan with an iPhone (iOS 18 or later),
+so the button is useful there too. The appendix does not say whether wallets
+work with a pre-authorization or with tokens: ask the bank. Not tried against
+the gateway yet.
 
 ### The callback
 
 ```php
 public function callback(Request $request)
 {
-    $response = Borica::response($request->all());   // verifies P_SIGN, throws if it cannot
+    $response = Borica::response($request->post());   // throws if the key cannot be read
 
     if (! $response->isVerified()) {
-        return redirect()->route('checkout')->with('error', __('Payment could not be verified.'));
+        abort(400);                                   // not Borica, or not your terminal
     }
 
-    ProcessBoricaCallback::dispatch($request->all());
+    // ORDER repeats after a million payments; the NONCE does not.
+    $payment = Payment::where('borica_order', $response->order())
+        ->where('borica_nonce', $response->get('NONCE'))
+        ->first();
 
-    return redirect()->route('checkout.success');
+    if (! $payment || ! $response->answers($payment->borica_request)) {
+        report(new RuntimeException('Borica callback for no payment of ours, ORDER '.$response->order()));
+
+        return redirect()->route('checkout.pending');
+    }
+
+    ProcessBoricaCallback::dispatch($payment->id, $request->post());
+
+    return redirect()->route(match (true) {
+        $response->isSuccess() => 'checkout.success',
+        $response->isFinalFailure() => 'checkout.failed',
+        default => 'checkout.pending',                // not refused: see below
+    });
 }
 ```
 
-Verify, dispatch, redirect. Nothing else belongs here — see below.
+Verify, match, dispatch, redirect. Nothing else belongs here — see below.
+
+- **Match it to the payment.** Borica signs for every merchant with one key.
+  `response()` refuses a reply to another terminal; `answers()` checks that this
+  one is about that very attempt, for that sum.
+- **Make the job `ShouldBeEncrypted`.** With tokens in play the reply carries
+  `MERCH_TOKEN_ID` in clear text, and the queue would store it.
+- **Exclude the route from CSRF.** The POST comes from the bank's page and has
+  no token of yours: in Laravel, `validateCsrfTokens(except: [...])`.
+- **Do not rely on the session here.** With `SameSite=Lax` the browser does not
+  send the cookie on a POST from another site, so the customer looks logged out.
+  The redirect after it is a GET and has the session again.
+- **Throttle the route.** Anyone can post to it, and every attempt is a row in
+  `borica_logs`.
 
 ### Telling the customer what happened
 
@@ -139,7 +216,7 @@ Verify, dispatch, redirect. Nothing else belongs here — see below.
 use IvoWmg\Borica\ResponseCode;
 
 ResponseCode::describe($response->rc());          // for your admin screen
-ResponseCode::customerMessage($response->rc());   // for the shopper
+$response->customerMessage();                     // for the shopper
 ```
 
 Keep them apart. Nobody buying groceries can act on "error in the RRN field",
@@ -189,7 +266,15 @@ Borica::status($ref, Trtype::REFUND);            // how that refund went
 
 Each of the three can be attempted **once** per transaction, within 30 days,
 and a failed attempt counts. When the connection drops, ask for status; do not
-send it again.
+send it again. On these direct answers `isFinalFailure()` is true for most
+negative codes as well: nobody can press Back. Broken connections, `-17`,
+duplicates and in-progress codes still need a status check, with the type of
+the operation (`Trtype::REFUND`), not of the original payment.
+
+**A broken connection throws `OutcomeUnknownException`: the money may have
+moved.** Catch it, record it, ask `status()`. A queued job that charges a token
+must not retry by itself (`public $tries = 1`), least of all with a new ORDER:
+that is how a customer gets charged twice.
 
 ### Recurring payments
 
@@ -204,8 +289,10 @@ $result = Borica::charge(token: $subscription->token, order: $ref, amount: '19.9
 Borica::revokeToken($subscription->token, order: $ref);
 ```
 
-Tokens are not described in P-OM-41. They have an appendix of their own, which
-the bank supplies on request; what is here comes from production.
+P-OM-41 does not describe tokens; they have an appendix of their own, which the
+bank supplies on request. The signature is confirmed: Borica's resources page
+(https://3dsgate-dev.borica.bg/) lists `MERCH_TOKEN_ID` in the last slot for
+every type except the status request. The rest here comes from production.
 
 ---
 
@@ -213,8 +300,8 @@ the bank supplies on request; what is here comes from production.
 
 1. **Verify every callback, and fail closed.** A missing public key is an
    error, never a skipped check.
-2. **A valid signature proves the sender, not the amount.** Compare AMOUNT and
-   CURRENCY to what you asked for.
+2. **A valid signature proves the sender, not the payment.** Check it with
+   `answers()` against the request you stored.
 3. **Return from the callback immediately.** Do the work in a queued job.
    Anything slow here times out and Borica retries, giving you the payment
    twice.
@@ -277,20 +364,30 @@ composer install
 vendor/bin/phpunit
 ```
 
-The signature tests reproduce both Appendix 1 examples byte for byte. If you
-change `SignatureBuilder`, those must still pass — they are the only check on
-this string that does not need a live terminal.
+If you change `SignatureBuilder`, the Appendix 1 examples must still pass. They
+do not settle everything: the one signature by Borica in the tests covers a
+string without the final dash. The dash comes from Table 10 and from production,
+so **try a new terminal with a real reply before going live.**
 
 ---
 
 ## Upgrading from the P-OM-41 v5.0 edition
 
 - `registration()` and `initialTokenized()` require `MerchantInfo`.
-- `isFinalFailure()` is true for issuer codes only. **If you cancel on it, add
+- `status()` requires the transaction type.
+- On a callback, `isFinalFailure()` is true for issuer codes only. **If you cancel on it, add
   the status check above**, or orders refused with `-19`, `-20` or `-25` will
   stay pending.
 - `ACTION=1` with `RC=00` is no longer `isSuccess()`; it is `isDuplicate()` and
   needs a status check. `ResponseCode::ACTION_SUCCESS` is gone.
+- A reply to another terminal is not `isVerified()`. `BORICA_TERMINAL` must be
+  the terminal the payment was made on.
+- Amounts that are not plain numbers, an ORDER that is not six digits, and empty
+  mandatory fields throw before anything is sent.
+- A broken connection throws `OutcomeUnknownException` (a `BoricaException`), no
+  longer Laravel's `ConnectionException`; that one is its `getPrevious()`.
+- `ResponseCode::customerMessage()` has a new text for `-21` and `-32`. Update
+  your translations.
 - `complete()`, `reverse()` and `refund()` send the four mandatory fields they
   used to omit, and take an optional `description` as their last argument.
 

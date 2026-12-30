@@ -87,4 +87,24 @@ class MerchantInfoTest extends TestCase
 
         $this->assertSame('01', $info->toArray()['threeDSRequestorChallengeInd']);
     }
+
+    /** The shape comes from the specification: an object, not a string. */
+    public function test_a_phone_can_stand_in_for_the_email(): void
+    {
+        $info = (new MerchantInfo(null, 'Ivan Petrov', 'Vitosha 1'))->withPhone('+359', '893 999 888');
+        $sent = MerchantInfo::decode($info->encode());
+
+        $this->assertSame(['cc' => '359', 'subscriber' => '893999888'], $sent['mobilePhone']);
+        $this->assertArrayNotHasKey('email', $sent);
+        $this->assertSame([], $info->missing());
+    }
+
+    public function test_it_names_the_mandatory_data_that_is_missing(): void
+    {
+        $this->assertSame([], (new MerchantInfo('a@b.bg', 'Иван', 'София'))->missing());
+        $this->assertSame(
+            ['contact', 'cardholderName', 'address'],
+            (new MerchantInfo('', '王', ' '))->withPhone('359', '')->missing()
+        );
+    }
 }

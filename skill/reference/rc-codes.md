@@ -15,7 +15,7 @@ same field.
 | In progress | `-24`, `-31`, `-33`, `-39`, `-40` | Tell the customer to wait. Do not cancel; ask TRTYPE 90 after 16 minutes. |
 | Duplicate | `-21`, `-32`, or `00` with `ACTION=1` | Ask TRTYPE 90 first. Cancel only on a definite negative answer. |
 | Issuer refusal | positive: `05`, `51`, `1A`… | Definitive. Safe to cancel and release — unless `ACTION` is `1`, `8` or `21`. |
-| Other negative | `-19`, `-20`, `-25`… | **Not final yet.** Ask TRTYPE 90 after 16 minutes; that answer is final. |
+| Other negative | `-19`, `-20`, `-25`… | On a callback **not final yet**: ask TRTYPE 90 after 16 minutes; that answer is final. On the direct answer to 21, 22, 24 or a token charge, final at once. |
 
 Negative codes can change for 15 minutes (GUARDTIME): the customer presses Back,
 which reports an error, then goes on and pays. The specification adds a minute
@@ -71,14 +71,14 @@ on `-24` would have taken their money and cancelled their orders.
 | `-13` | Unexpected referrer IP address | Production IP not registered |
 | `-15` | Error in the RRN field | |
 | `-16` | Another transaction is running on this terminal | Retry shortly |
-| `-17` | Terminal denied access to e-Gateway | On a *request* this is **usually a P_SIGN failure** — first suspect the RFU / MERCH_TOKEN_ID tail. On a *status check* it more often means the gateway will not discuss that transaction; 90 such replies carried an empty message and no amount. If every request fails with it, the signature is wrong; if only some do, it is not. |
+| `-17` | Terminal denied access to e-Gateway | On a *request* this is **usually a P_SIGN failure** — first suspect the RFU / MERCH_TOKEN_ID tail. On a *status check* it more often means the gateway will not discuss that transaction; 90 such replies carried an empty message and no amount. If every request fails with it, the signature is wrong; if only some do, it is not. Borica also lists: a stale TIMESTAMP ("Expired transaction."), the transaction being processed right now, and a transaction type the terminal is not allowed. |
 | `-19` | Authentication failed | The **cardholder** failed 3DS — by far the commonest failure in production (1007 of ~6000 logged replies), message "Authentication failed." with `PARES_STATUS=N`. Malformed M_INFO also lands here, but that is a development-time problem, not a live one. |
 | `-20` | Expired transaction | In production this is an **abandoned payment page**, arriving 15-20 minutes after the order with `ACTION=2`. Same fifteen-minute window as the TIMESTAMP tolerance, so a stale timestamp lands here too — but the ordinary cause is a customer who walked away. |
 | `-21` | The transaction has already been executed | May have succeeded — check status |
 | `-22` | Transaction contains invalid authentication information | |
 | `-23` | Invalid transaction context | |
 | `-24` | The gateway holds no such transaction yet | Arrives minutes after the order, with empty placeholders. **Not** a failure — see above. |
-| `-25` | Cancelled by the cardholder | Message: "Transaction Cancelled by Cardholder." |
+| `-25` | Cancelled by the cardholder | Message: "Transaction Cancelled by Cardholder." Borica: the customer pressed Back on the card form, and **the status is not final**, they may still submit it. |
 | `-26` | Invalid action BIN | |
 | `-27` | Invalid merchant name | |
 | `-28` | Invalid incoming addendum | Check `AD.CUST_BOR_ORDER_ID` |
@@ -92,7 +92,8 @@ on `-24` would have taken their money and cancelled their orders.
 
 ## Issuer codes
 
-Two-character codes are ISO-8583 responses passed through; not always digits.
+Two-character codes are ISO-8583 responses passed through; not always digits
+(`1A`, `N7`, `R0`).
 `65` (Mastercard) and `1A` (Visa) are worth handling by name — they are a soft
 decline requiring strong customer authentication, which
 on a merchant-initiated transaction means the credential needs re-establishing

@@ -32,7 +32,8 @@ wrong. It is not; the string is.
 The same applies to **verifying** a response that echoes a token back.
 
 Refund (TRTYPE 24) is the exception found empirically: it signs with the bare
-dash even for a tokenized original, contradicting the doc's Table 3. Reversal
+dash even for a tokenized original, contradicting the appendix's Table 3 and the
+table on Borica's resources page, which put the token there for 24 as well. Reversal
 (TRTYPE 22) does include the token. This was discovered by trying both.
 
 ### The length prefix counts bytes
@@ -48,7 +49,17 @@ environment variable loses its newlines through most deployment tooling and
 openssl then reports only "cannot get private key".
 
 The public key ships as a certificate (`.cer`) in some packs and a bare PEM in
-others. `openssl_pkey_get_public` reads either.
+others. `openssl_pkey_get_public` reads either — if the encoding is right. Borica's
+2029 packs, test and live, contain both, and the `.pem` is saved as **UTF-16**, which
+openssl refuses. Use the `.cer`.
+
+### Borica's public key expires
+
+The current keys, test and live, are valid from 25.08.2026 to 24.08.2029. When it is replaced
+and yours is not, every callback fails verification, and a shop that fails
+closed stops taking card payments. Put the date in a calendar and check the
+installed file: `openssl x509 -in apgw.cer -noout -enddate`. During a change the
+package accepts two keys: `BORICA_PUBLIC_KEY_NEXT`.
 
 ---
 
@@ -72,6 +83,12 @@ LIMIT 1
 Truncation is only safe because the gateway reconciles about 30 days back. Two
 orders can share a remainder, but not inside one window unless the shop takes a
 million orders a month.
+
+### One ORDER per attempt, not per order
+
+It must be unique for the terminal for 24 hours. A customer who fails and tries
+again with the same number may be refused as a duplicate, and a status check
+cannot tell the attempts apart. Number the payment attempts, not the orders.
 
 ### Anything else numbering into that space will collide
 
@@ -114,6 +131,11 @@ be about an earlier request with the same ORDER. Ask TRTYPE 90.
 `-19` "authentication failed" looks like the end. The customer presses Back,
 the gateway reports an error, and they go on and pay. Negative codes can change
 for the whole of GUARDTIME, 15 minutes; a status check after 16 is final.
+
+This is about callbacks. A completion, reversal, refund or token charge is
+answered directly and nobody can go back, so its refusal is final at once —
+except broken connections, `-17`, duplicates and in-progress codes, which leave
+it unknown whether the money moved.
 
 Ask with the right TRAN_TRTYPE. A pre-authorization looked up as a sale comes
 back as `-24`, "not found", and reads as unpaid. And ask within 24 hours: after
@@ -217,6 +239,14 @@ months. Two production systems carried contradictory descriptions for it —
 "session expired" in one, "reversed transaction" in another — which is what
 happens when a table is filled in from guesswork rather than from traffic.
 
+### A valid signature does not mean the payment was yours
+
+Borica has one key for all merchants. Someone with a terminal of their own can
+pay themselves 25.00 with your ORDER and post the genuinely signed reply to your
+callback. Compare TERMINAL to yours, and ORDER, NONCE, TRTYPE, AMOUNT and
+CURRENCY to the request you stored. The package does the first in `response()`
+and the rest in `answers()`.
+
 ### A valid signature says nothing about the amount
 
 It proves the message came from Borica. It does not prove the message concerns
@@ -237,6 +267,17 @@ and as a query string. Parse defensively in that order.
 
 Callbacks duplicate and arrive late. A decline landing after a success must not
 cancel the order, refund the wallet and email the customer.
+
+### A lost connection is not a refusal
+
+The gateway may have charged the card before the line dropped. The package
+throws `OutcomeUnknownException`. A queue that retries the job, with a new
+ORDER, charges twice. Ask for status first.
+
+### A cast is not a parser
+
+`(float) "23,40"` is 23. On a completion that captures 23.00 and spends the only
+attempt. Refuse anything but digits and a dot.
 
 ### Idempotency is not optional
 
@@ -311,6 +352,9 @@ open produces a stale timestamp and RC -20.
 
 Nothing in this section is in P-OM-41, in any version. Tokens have a separate
 appendix, supplied by the bank on request; what follows is from production.
+Borica's resources page (https://3dsgate-dev.borica.bg/) does confirm the
+signature: `MERCH_TOKEN_ID` is its last field for 1, 12, 21, 22 and 24, and for
+every response.
 
 ### The flow
 

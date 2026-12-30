@@ -268,6 +268,19 @@ and as a query string. Parse defensively in that order.
 Callbacks duplicate and arrive late. A decline landing after a success must not
 cancel the order, refund the wallet and email the customer.
 
+### The callback may never come
+
+Closing the browser is enough. Schedule the status check when the payment
+starts; one scheduled from the callback misses exactly these. It must handle
+"paid" as well as "refused", or a paid order hangs.
+
+### One order can be paid twice
+
+`-19` tells the customer to try again, and the first attempt can still succeed
+for sixteen minutes. With a new ORDER for every attempt the gateway sees two
+unrelated payments. Lock the order when marking it paid, and return the second
+payment.
+
 ### A lost connection is not a refusal
 
 The gateway may have charged the card before the line dropped. The package

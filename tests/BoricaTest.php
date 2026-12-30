@@ -7,11 +7,14 @@ namespace IvoWmg\Borica\Tests;
 use IvoWmg\Borica\Borica;
 use IvoWmg\Borica\Exceptions\BoricaException;
 use IvoWmg\Borica\Exceptions\OutcomeUnknownException;
+use IvoWmg\Borica\Exceptions\SignatureException;
 use IvoWmg\Borica\HttpClient;
+use IvoWmg\Borica\Logging\Logs;
 use IvoWmg\Borica\MerchantInfo;
 use IvoWmg\Borica\Mpay;
 use IvoWmg\Borica\Responses\Response;
 use IvoWmg\Borica\Signature\SignatureBuilder;
+use IvoWmg\Borica\Signature\Signs;
 use IvoWmg\Borica\Trtype;
 use PHPUnit\Framework\TestCase;
 
@@ -35,7 +38,13 @@ class BoricaTest extends TestCase
 
     private function borica(?HttpClient $http = null): Borica
     {
-        return new Borica([
+        return new Borica($this->config(), $this->signer, $http);
+    }
+
+    /** @return array<string, string> */
+    private function config(): array
+    {
+        return [
             'terminal' => 'V1800001',
             'merchant_id' => '1234567890',
             'merchant_name' => 'Test Shop',
@@ -45,7 +54,7 @@ class BoricaTest extends TestCase
             'currency' => 'EUR',
             'url' => 'https://gateway.invalid/cgi_link',
             'backref_url' => 'https://example.com/callback',
-        ], $this->signer, $http);
+        ];
     }
 
     private function info(): MerchantInfo
@@ -419,6 +428,10 @@ class BoricaTest extends TestCase
         $this->assertFalse($this->fromBrowser(['AMOUNT' => '0.50'] + $paid)->answers($request));
         $this->assertFalse($this->fromBrowser(['ORDER' => '000043'] + $paid)->answers($request));
         $this->assertFalse($this->fromBrowser($paid)->answers(['NONCE' => ''] + $request), 'Not stored means not checked.');
+
+        $refused = ['ACTION' => '3', 'RC' => '-19', 'AMOUNT' => '', 'CURRENCY' => 'USD'];
+        $this->assertTrue($this->fromBrowser($refused + $paid)->answers($request), 'A refusal may come without the sum.');
+        $this->assertFalse($this->fromBrowser(['NONCE' => 'B'] + $refused + $paid)->answers($request));
     }
 
     public function test_a_field_sent_as_an_array_is_a_forgery(): void
@@ -475,6 +488,76 @@ class BoricaTest extends TestCase
         $this->expectExceptionMessage('TRTYPE 1, ORDER 000042');
 
         $this->borica($broken)->charge('tok', '000042', '1.00', 'x');
+    }
+
+    /** The key used to be read after the charge: money taken, and an error that looked like nothing was sent. */
+    public function test_nothing_is_sent_when_the_answer_could_not_be_verified(): void
+    {
+        $gateway = $this->gateway(['ACTION' => '0', 'RC' => '00']);
+        $signer = $this->signerFailingAfter(0);
+
+        try {
+            (new Borica($this->config(), $signer, $gateway))->charge('tok', '000042', '1.00', 'x');
+            $this->fail('Sent without a readable key.');
+        } catch (SignatureException) {
+            $this->assertSame([], $gateway->received);
+        }
+
+        $this->expectException(SignatureException::class);
+        (new Borica($this->config(), $signer))->registration('1', '000042', '1.00', 'x', $this->info());
+    }
+
+    public function test_a_key_lost_after_sending_is_an_unknown_outcome_and_is_logged(): void
+    {
+        $log = new class implements Logs
+        {
+            public array $rows = [];
+
+            public function record(string $direction, array $fields, bool $verified = true): void
+            {
+                $this->rows[] = [$direction, $verified];
+            }
+        };
+
+        try {
+            (new Borica($this->config(), $this->signerFailingAfter(1), $this->gateway(['ACTION' => '0', 'RC' => '00']), $log))
+                ->charge('tok', '000042', '1.00', 'x');
+            $this->fail('No exception.');
+        } catch (OutcomeUnknownException) {
+            $this->assertSame([[Logs::REQUEST, true], [Logs::RESPONSE, false]], $log->rows);
+        }
+    }
+
+    private function signerFailingAfter(int $verifications): Signs
+    {
+        return new class($verifications) implements Signs
+        {
+            public function __construct(private int $left) {}
+
+            public function sign(string $source): string
+            {
+                return 'AA';
+            }
+
+            public function verify(string $source, string $pSign): bool
+            {
+                if ($this->left-- <= 0) {
+                    throw new SignatureException('no key');
+                }
+
+                return false;
+            }
+        };
+    }
+
+    public function test_a_blank_description_does_not_cost_the_attempt(): void
+    {
+        $gateway = $this->gateway(['ACTION' => '0', 'RC' => '00']);
+        $this->borica($gateway)->refund('000042', '1.00', 'R', 'I', ' ');
+        $this->assertSame('Order 000042', $gateway->received['DESC']);
+
+        $this->expectExceptionMessage('MERCH_NAME is mandatory');
+        (new Borica(['merchant_name' => ''] + $this->config(), $this->signer, $gateway))->refund('000042', '1.00', 'R', 'I');
     }
 
     public function test_the_shop_number_follows_order_for_the_bank_statement(): void

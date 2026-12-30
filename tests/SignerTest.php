@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace IvoWmg\Borica\Tests;
 
+use IvoWmg\Borica\Borica;
 use IvoWmg\Borica\Exceptions\SignatureException;
 use IvoWmg\Borica\Signature\Signer;
+use IvoWmg\Borica\Trtype;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -154,5 +156,17 @@ class SignerTest extends TestCase
         } finally {
             @unlink($other);
         }
+    }
+
+    /** A wrong path to the next key must not wait for the day Borica switches. */
+    public function test_an_unreadable_next_key_stops_the_first_request(): void
+    {
+        $signer = new Signer($this->privateKeyPath, $this->publicKeyPath, null, '/no/such/next.cer');
+
+        $this->assertFalse($signer->isConfigured());
+        $this->expectException(SignatureException::class);
+        $this->expectExceptionMessage('/no/such/next.cer');
+
+        (new Borica(['terminal' => 'V1800001'], $signer))->status('000042', Trtype::SALE);
     }
 }

@@ -145,6 +145,9 @@ final class Response
      * who sent the reply, and ORDER repeats; the NONCE is what ties it to one
      * attempt. False if any of them was not stored.
      *
+     * The sum is compared on a success only. A refusal moves no money, may
+     * come without one, and still has to reach the payment it refuses.
+     *
      * For callbacks. An answer to a status check has a TRTYPE and a NONCE of
      * its own: use [[matches]] there.
      *
@@ -161,7 +164,8 @@ final class Response
         }
 
         return $this->verified
-            && $this->matches((string) ($request['AMOUNT'] ?? ''), (string) ($request['CURRENCY'] ?? ''));
+            && (! $this->isSuccess()
+                || $this->matches((string) ($request['AMOUNT'] ?? ''), (string) ($request['CURRENCY'] ?? '')));
     }
 
     public function terminal(): string

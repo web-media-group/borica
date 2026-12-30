@@ -227,32 +227,73 @@ authorization lands.
 If `$response->cardholderInfo()` is not null, it is a message from the card
 issuer and the specification obliges you to show it to the customer. Escape it.
 
-### Deciding that a payment failed
+### Finding out how a payment ended
 
-A negative code is not final. The customer presses Back, the gateway reports an
-error, and they go on and pay. Cancel at once only on `isFinalFailure()`; for
-everything else ask again after sixteen minutes:
+Two things make the callback alone unreliable. **It may never come**: a customer
+who closes the browser leaves you with nothing. And **a negative code is not
+final**: the customer presses Back, the gateway reports an error, and they go on
+and pay. Cancel at once only on `isFinalFailure()`.
+
+So schedule the check when the payment starts, not when an answer arrives:
 
 ```php
-if ($response->isSuccess()) {
-    // ACTION 0 and RC 00. Compare the amount, then authorize.
-} elseif ($response->isFinalFailure()) {
-    // The issuer refused. Safe to cancel.
-} else {
-    // needsStatusCheck(): leave the order pending, look again in 17 minutes.
+// Beside registration(), before the customer goes to the bank:
+SettleBoricaPayment::dispatch($payment->id)->delay(now()->addMinutes(17));
+```
+
+```php
+// SettleBoricaPayment::handle()
+if ($payment->status !== 'pending') {
+    return;                                            // the callback was enough
 }
 
-// In that job — with the type the payment was started with, or it is "not found":
-$status = Borica::status($order->borica_order, Trtype::PREAUTH);
-$age = now()->getTimestamp() - $order->payment_started_at->getTimestamp();
+// With the TRTYPE the payment was started with, or it is "not found".
+$status = Borica::status($payment->borica_order, $payment->borica_request['TRTYPE']);
+$age = now()->getTimestamp() - $payment->created_at->getTimestamp();
 
-if ($status->isSettledFailure($age)) {
-    // Now it is over. Cancel and release.
+if ($status->isSuccess() && $status->matches($payment->amount, 'EUR')) {
+    $payment->markPaid($status);                       // the same code the callback uses
+} elseif ($status->isSettledFailure($age)) {
+    $payment->markFailed($status);
+} elseif ($age < 23 * 3600) {
+    self::dispatch($payment->id)->delay(now()->addHour());
+} else {
+    $payment->markForReview();                         // a person, and the Merchant Portal
 }
 ```
 
-The gateway forgets a transaction after 24 hours. What is still undecided by
-then is for a human and the Merchant Portal.
+The gateway forgets a transaction after 24 hours; an answer after that proves
+nothing. An `OutcomeUnknownException` here only means asking again later.
+
+### When the same order is paid twice
+
+A customer who is told "try again" after `-19` starts a second attempt, and the
+first can still succeed for sixteen minutes. Every attempt has its own ORDER, so
+the gateway will not stop the second one. Expect it in `markPaid()`:
+
+```php
+DB::transaction(function () use ($payment, $response) {
+    $order = Order::lockForUpdate()->find($payment->order_id);
+
+    if ($payment->fresh()->status === 'paid') {
+        return;                                        // the same answer again
+    }
+
+    $payment->update(['status' => 'paid', 'rrn' => $response->rrn(), 'int_ref' => $response->internalReference()]);
+
+    if ($order->paid_payment_id !== null) {
+        ReturnExtraPayment::dispatch($payment->id);    // and tell a person
+        return;
+    }
+
+    $order->update(['paid_payment_id' => $payment->id]);
+});
+```
+
+`ReturnExtraPayment` calls `reverse()` for a pre-authorization and `refund()`
+for a sale, for the full sum. Each has one attempt, so if it fails or the
+outcome is unknown, a person has to finish it. An order that was already
+cancelled when the money arrived is the same case.
 
 ### Completing and reversing a pre-authorization
 
@@ -271,8 +312,9 @@ negative codes as well: nobody can press Back. Broken connections, `-17`,
 duplicates and in-progress codes still need a status check, with the type of
 the operation (`Trtype::REFUND`), not of the original payment.
 
-**A broken connection throws `OutcomeUnknownException`: the money may have
-moved.** Catch it, record it, ask `status()`. A queued job that charges a token
+**A broken connection, or an answer that cannot be verified, throws
+`OutcomeUnknownException`: the money may have moved.** Any other
+`BoricaException` means nothing was sent. Catch it, record it, ask `status()`. A queued job that charges a token
 must not retry by itself (`public $tries = 1`), least of all with a new ORDER:
 that is how a customer gets charged twice.
 
@@ -382,6 +424,9 @@ so **try a new terminal with a real reply before going live.**
   needs a status check. `ResponseCode::ACTION_SUCCESS` is gone.
 - A reply to another terminal is not `isVerified()`. `BORICA_TERMINAL` must be
   the terminal the payment was made on.
+- `MERCH_NAME` is mandatory: set `BORICA_MERCHANT_NAME` if `APP_NAME` is empty.
+- No request is built while Borica's public key, or the next one if it is set,
+  cannot be read.
 - Amounts that are not plain numbers, an ORDER that is not six digits, and empty
   mandatory fields throw before anything is sent.
 - A broken connection throws `OutcomeUnknownException` (a `BoricaException`), no

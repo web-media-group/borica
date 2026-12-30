@@ -99,6 +99,8 @@ final class Signer implements Signs
 
     public function isConfigured(): bool
     {
-        return is_readable($this->privateKeyPath) && is_readable($this->publicKeyPath);
+        return is_readable($this->privateKeyPath)
+            && is_readable($this->publicKeyPath)
+            && (($this->nextPublicKeyPath ?? '') === '' || is_readable((string) $this->nextPublicKeyPath));
     }
 }

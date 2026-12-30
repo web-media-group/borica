@@ -247,14 +247,30 @@ back:
 Schedule::call(function () {
     Payment::where('status', 'pending')
         ->where('created_at', '<', now()->subMinutes(17))
-        ->eachById(fn (Payment $payment) => settle($payment));
-})->name('borica-settle')->everyTenMinutes()->withoutOverlapping();
+        ->oldest('updated_at')                         // touched below, so all get their turn
+        ->limit(20)                                    // each may wait 60 seconds
+        ->get()
+        ->each(function (Payment $payment) {
+            try {
+                $payment->touch();
+                settle($payment);
+            } catch (Throwable $e) {
+                report($e);                            // one broken payment must not stop the rest
+            }
+        });
+})->name('borica-settle')->everyTenMinutes()->withoutOverlapping(30);
 ```
 
 ```php
 function settle(Payment $payment): void
 {
     $request = $payment->borica_request;
+
+    if (! $request) {
+        $payment->markFailed();                        // registration() threw: never got to the bank
+        return;
+    }
+
     $age = now()->getTimestamp() - $payment->created_at->getTimestamp();
 
     if ($age > 23 * 3600) {
@@ -262,13 +278,9 @@ function settle(Payment $payment): void
         return;
     }
 
-    try {
-        // With the TRTYPE the payment was started with, or it is "not found".
-        $status = Borica::status($request['ORDER'], $request['TRTYPE']);
-    } catch (BoricaException $e) {
-        report($e);                                    // the next run asks again
-        return;
-    }
+    // With the TRTYPE the payment was started with, or it is "not found".
+    // If this throws, the next run asks again.
+    $status = Borica::status($request['ORDER'], $request['TRTYPE']);
 
     if ($status->isSuccess()) {
         $status->matches($request['AMOUNT'], $request['CURRENCY'])
@@ -284,6 +296,10 @@ The gateway forgets a transaction after 24 hours; an answer after that proves
 nothing. A schedule is safer here than a job that queues its successor: one
 crash ends such a chain and the payment hangs, and with `QUEUE_CONNECTION=sync`,
 which ignores delays, it calls itself without end.
+
+Give `withoutOverlapping()` its minutes. The default lock lasts 24 hours, and a
+process that was killed leaves it behind: nothing would be asked until the
+gateway has forgotten everything.
 
 ### When the same order is paid twice
 

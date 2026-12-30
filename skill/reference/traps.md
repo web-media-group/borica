@@ -1,6 +1,6 @@
 # Traps
 
-Each of these cost real time in production. None is stated plainly in P-OM-41.
+Each of these cost real time in production. Few are stated plainly in P-OM-41.
 Sources: two independent Bulgarian integrations, one a shop on pre-auth with
 gift cards, one a subscription service on tokenized recurring payments.
 
@@ -86,6 +86,9 @@ order correctly later.
 
 ### BACKREF is a request, not a guarantee
 
+The specification sets it per terminal, at the bank, and does not list it among
+the request fields at all.
+
 A per-transaction BACKREF is sometimes ignored and the callback arrives at the
 default endpoint instead. Every callback endpoint must therefore be able to
 recognise a transaction that "belongs" to another flow, or hand it on.
@@ -99,15 +102,36 @@ recognise a transaction that "belongs" to another flow, or hand it on.
 Negative codes come from the gateway and describe the request. Two-digit codes
 come from the card issuer and describe the card. `00` is the only success.
 
-### ACTION=1 with RC=00 is a success
+### ACTION=1 with RC=00 is neither success nor failure
 
-It means duplicate. The money moved. Treating it as failure cancels a paid
-order.
+It means duplicate. The specification counts only `ACTION=0` with `RC=00` as
+success, in every version. The money has most likely moved, so treating it as
+failure can cancel a paid order; treating it as success trusts a reply that may
+be about an earlier request with the same ORDER. Ask TRTYPE 90.
 
-### Four codes mean "nothing has been decided"
+### No negative code is final for sixteen minutes
+
+`-19` "authentication failed" looks like the end. The customer presses Back,
+the gateway reports an error, and they go on and pay. Negative codes can change
+for the whole of GUARDTIME, 15 minutes; a status check after 16 is final.
+
+Ask with the right TRAN_TRTYPE. A pre-authorization looked up as a sale comes
+back as `-24`, "not found", and reads as unpaid. And ask within 24 hours: after
+that the gateway has forgotten, and "not found" proves nothing.
+
+### You get one attempt
+
+Complete, reverse and refund can each be sent once per transaction, within 30
+days, and a failed attempt uses it up. After a failed completion the customer
+has to authorize again; after a failed reversal or refund only the bank can
+help. A retry on a timeout is therefore the wrong reflex: ask for status with
+TRAN_TRTYPE 21, 22 or 24.
+
+### Five codes mean "still running"
 
 `-40` client-side form in progress, `-33` cardholder authentication in
-progress, `-31` transaction already in progress, and `-24`. A customer taking
+progress, `-39` waiting for the cardholder to confirm, `-31` transaction already
+in progress, and `-24`. A customer taking
 their time on the bank's page produces these. Cancelling leaves the
 authorization to succeed a minute later against an order that no longer
 exists — money held, no order to fulfil.
@@ -130,17 +154,18 @@ dollars — across 3600 outgoing requests in one shop, not one was in anything
 but EUR. Do not chase it, and do not compare amounts on a reply that carries
 an in-progress code.
 
-### ACTION is more useful than RC, and undocumented
+### ACTION is more useful than RC
 
-The specification tabulates RC and leaves ACTION alone, but ACTION is what
-separates a decline from an error:
+It sits in the response field table (Table 2), away from the code lists, and is
+easy to miss. It is what separates a decline from an error:
 
 | ACTION | |
 |---|---|
 | `0` | approved |
-| `1` | duplicate of an approved transaction — still approved |
+| `1` | duplicate transaction — ask for status |
 | `2` | declined by the issuer, or expired |
 | `3` | refused before the issuer — gateway or 3DS |
+| `21` | soft decline; the gateway retries by itself |
 
 ### -19 is the customer, not your M_INFO
 
@@ -264,7 +289,8 @@ quotes survive most transliteration tables and fail just as hard.
 
 `email`, `cardholderName`, `billAddrLine1`, `shipAddrLine1`. Both integrations
 reached this shape only after repeatedly adding fields, failing, and removing
-them again. Mastercard requirement 209 made the address fields mandatory;
+them again. Mastercard requirement 209 made the address fields mandatory, and
+P-OM-41 v7.0 now says so (v5.0 asked for name and e-mail or phone only);
 additional keys are accepted by the JSON and have caused rejections in
 practice.
 
@@ -282,6 +308,9 @@ open produces a stale timestamp and RC -20.
 ---
 
 ## Tokenization (MIT)
+
+Nothing in this section is in P-OM-41, in any version. Tokens have a separate
+appendix, supplied by the bank on request; what follows is from production.
 
 ### The flow
 

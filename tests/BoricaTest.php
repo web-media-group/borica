@@ -45,6 +45,11 @@ class BoricaTest extends TestCase
         ], $this->signer, $http);
     }
 
+    private function info(): MerchantInfo
+    {
+        return new MerchantInfo('a@b.bg', 'Ivan Petrov', 'Vitosha 1');
+    }
+
     /** A gateway that signs whatever it is told to say. */
     private function gateway(array $response): HttpClient
     {
@@ -106,7 +111,7 @@ class BoricaTest extends TestCase
     {
         $this->expectException(BoricaException::class);
 
-        $this->borica()->registration(Trtype::SALE, '42', '1.00', 'x');
+        $this->borica()->registration(Trtype::SALE, '42', '1.00', 'x', $this->info());
     }
 
     public function test_a_verified_success_is_reported_as_one(): void
@@ -120,12 +125,81 @@ class BoricaTest extends TestCase
         $this->assertSame('028601253152', $response->rrn());
     }
 
-    /** ACTION 1 is a duplicate of something that worked. The money moved. */
-    public function test_action_one_with_rc_zero_is_a_success(): void
+    /** Success is ACTION 0 and RC 00. A duplicate is asked about: not trusted, and not cancelled. */
+    public function test_action_one_with_rc_zero_is_a_duplicate_to_ask_about(): void
     {
-        $gateway = $this->gateway(['ACTION' => '1', 'RC' => '00']);
+        $response = $this->borica($this->gateway(['ACTION' => '1', 'RC' => '00']))->status('000042');
 
-        $this->assertTrue($this->borica($gateway)->complete('000042', '1.00', 'R', 'I')->isSuccess());
+        $this->assertFalse($response->isSuccess());
+        $this->assertTrue($response->isDuplicate());
+        $this->assertFalse($response->isFinalFailure());
+        $this->assertFalse($response->isSettledFailure(1000));
+        $this->assertTrue($response->needsStatusCheck());
+    }
+
+    /** Tables 6, 8 and 9 mark these mandatory for 21, 22 and 24. */
+    public function test_management_requests_carry_every_mandatory_field(): void
+    {
+        $calls = [
+            '21' => fn ($b) => $b->complete('000042', '1.00', 'R', 'I'),
+            '22' => fn ($b) => $b->reverse('000042', '1.00', 'R', 'I'),
+            '24' => fn ($b) => $b->refund('000042', '1.00', 'R', 'I', 'Връщане'),
+        ];
+
+        foreach ($calls as $trtype => $call) {
+            $gateway = $this->gateway(['ACTION' => '0', 'RC' => '00']);
+            $call($this->borica($gateway));
+            $sent = $gateway->received;
+
+            foreach (['TERMINAL', 'AMOUNT', 'CURRENCY', 'ORDER', 'DESC', 'MERCHANT', 'MERCH_NAME', 'ADDENDUM',
+                'AD.CUST_BOR_ORDER_ID', 'RRN', 'INT_REF', 'TIMESTAMP', 'NONCE', 'P_SIGN'] as $field) {
+                $this->assertNotEmpty($sent[$field] ?? '', $field.' is missing from TRTYPE '.$trtype);
+            }
+
+            $this->assertSame((string) $trtype, $sent['TRTYPE']);
+            $this->assertSame($trtype === 24 ? 'Връщане' : 'Order 000042', $sent['DESC']);
+        }
+    }
+
+    /** The customer pressed Back, then went on and paid. Only a late status check settles it. */
+    public function test_a_negative_code_is_settled_only_by_a_late_status_check(): void
+    {
+        $answer = ['ACTION' => '3', 'RC' => '-19'];
+
+        $callback = $this->borica($this->gateway($answer))->complete('000042', '1.00', 'R', 'I');
+        $this->assertFalse($callback->isFinalFailure());
+        $this->assertTrue($callback->needsStatusCheck());
+        $this->assertFalse($callback->isSettledFailure(1000), 'Only a status check can settle it.');
+
+        $status = $this->borica($this->gateway($answer))->status('000042');
+        $this->assertFalse($status->isSettledFailure(960));
+        $this->assertTrue($status->isSettledFailure(961));
+        $this->assertFalse($status->isSettledFailure(86400), 'The gateway has forgotten by then.');
+    }
+
+    /** ACTION 21: the gateway is retrying with strong authentication by itself. */
+    public function test_a_soft_decline_is_not_final_while_the_gateway_retries(): void
+    {
+        $response = $this->borica($this->gateway(['ACTION' => '21', 'RC' => '1A']))->status('000042');
+
+        $this->assertFalse($response->isFinalFailure());
+        $this->assertFalse($response->isSettledFailure(60));
+        $this->assertTrue($response->isSettledFailure(961));
+    }
+
+    public function test_an_unverified_answer_settles_nothing(): void
+    {
+        $response = $this->borica()->response(['ACTION' => '2', 'RC' => '05', 'TRTYPE' => '90']);
+
+        $this->assertFalse($response->isFinalFailure());
+        $this->assertFalse($response->isSettledFailure(1000));
+        $this->assertTrue($response->needsStatusCheck());
+    }
+
+    public function test_the_issuers_message_to_the_cardholder_is_exposed(): void
+    {
+        $this->assertSame('Call us', $this->borica()->response(['CARDHOLDERINFO' => ' Call us '])->cardholderInfo());
+        $this->assertNull($this->borica()->response(['CARDHOLDERINFO' => ''])->cardholderInfo());
     }
 
     public function test_a_tampered_response_does_not_verify(): void
@@ -165,7 +239,7 @@ class BoricaTest extends TestCase
 
     public function test_in_progress_codes_are_not_failures(): void
     {
-        foreach (['-31', '-33', '-40'] as $rc) {
+        foreach (['-31', '-33', '-39', '-40'] as $rc) {
             $response = $this->borica($this->gateway(['ACTION' => '0', 'RC' => $rc]))
                 ->complete('000042', '1.00', 'R', 'I');
 
@@ -189,24 +263,25 @@ class BoricaTest extends TestCase
         $this->assertFalse($response->isSuccess());
     }
 
-    /** ACTION 2 is an issuer decline; 3 is a refusal before the issuer. Both final. */
+    /** Positive codes are the issuer's answer, and final. */
     public function test_issuer_declines_are_final(): void
     {
-        foreach (['05' => '2', '51' => '2', '54' => '2', '-19' => '3', '-25' => '3'] as $rc => $action) {
+        foreach (['05' => '2', '51' => '2', '54' => '2', '65' => '2', '1A' => '2'] as $rc => $action) {
             $response = $this->borica($this->gateway(['ACTION' => $action, 'RC' => $rc]))
                 ->complete('000042', '1.00', 'R', 'I');
 
             $this->assertTrue($response->isFinalFailure(), 'RC '.$rc.' must be final');
+            $this->assertFalse($response->needsStatusCheck());
         }
     }
 
     /** An abandoned payment page expires as -20 about fifteen minutes in. */
-    public function test_an_expired_transaction_is_final(): void
+    public function test_an_expired_transaction_is_settled_by_a_status_check(): void
     {
-        $response = $this->borica($this->gateway(['ACTION' => '2', 'RC' => '-20']))
-            ->complete('000042', '1.00', 'R', 'I');
+        $response = $this->borica($this->gateway(['ACTION' => '2', 'RC' => '-20']))->status('000042');
 
-        $this->assertTrue($response->isFinalFailure());
+        $this->assertFalse($response->isFinalFailure());
+        $this->assertTrue($response->isSettledFailure(1000));
         $this->assertStringContainsString('abandoned', $response->message());
     }
 
@@ -241,7 +316,7 @@ class BoricaTest extends TestCase
 
     public function test_the_initial_tokenized_request_asks_for_a_token(): void
     {
-        $fields = $this->borica()->initialTokenized('000042', '0.01', 'Trial');
+        $fields = $this->borica()->initialTokenized('000042', '0.01', 'Trial', $this->info());
 
         $this->assertSame('MERCH', $fields['MK_TOKEN']);
         $this->assertSame('S', $fields['MERCH_TRAN_STATE']);

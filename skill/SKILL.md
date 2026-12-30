@@ -5,7 +5,7 @@ description: Integrate Borica APGW (Bulgarian card payments, EMV 3DS) — signin
 
 # Borica APGW
 
-The specification (P-OM-41) is 55 pages and accurate. Read it for field
+The specification (P-OM-41) is 57 pages in v7.0 and accurate. Read it for field
 definitions. This skill covers what it does not say — the failures that cost
 two production integrations several months between them.
 
@@ -90,9 +90,12 @@ picks the wrong record.
 3. **Return from the callback immediately.** Verify, dispatch a job, redirect.
    Database writes and emails in the HTTP request will time out and Borica will
    retry, giving you the same payment twice.
-4. **Never cancel on an in-progress RC.** `-31`, `-33`, `-40` mean the customer
-   is still at their bank. Cancelling then leaves money held against a
-   cancelled order. `-21` and `-32` mean "already ran" — ask for status first.
+4. **Never cancel on a negative RC straight away.** `-31`, `-33`, `-39`, `-40`
+   mean the customer is still at their bank, and even `-19` or `-25` can turn
+   into a payment within GUARDTIME (15 minutes). Cancelling then leaves money
+   held against a cancelled order. Only a TRTYPE 90 answer obtained more than
+   16 minutes after the request is final. Positive codes are final at once.
+   `-21`, `-32` and `ACTION=1` mean "already ran" — ask for status first.
 5. **Never downgrade a successful authorization.** A late or duplicated decline
    must not cancel an order whose card was charged.
 6. **Make every write idempotent.** Callbacks arrive more than once. Key the
@@ -103,6 +106,10 @@ picks the wrong record.
 8. **Latin only in M_INFO.** Cyrillic is refused with RC -19 by the directory
    server, not by Borica.
 9. **Never log the POST body.** It can carry a PAN. Log named fields.
+10. **Complete, reverse and refund get one attempt each**, within 30 days, and a
+    failed one counts. On a dropped connection ask for status; never resend.
+11. **Show `CARDHOLDERINFO` to the customer** when it is not empty, escaped. The
+    specification makes this an obligation.
 
 ## Checklist for a new integration
 
@@ -111,8 +118,10 @@ picks the wrong record.
 - [ ] Callback verifies signature, then amount, then currency
 - [ ] Callback returns inside a few milliseconds; work happens in a job
 - [ ] Order lookup handles six-digit truncation and scopes to 30 days
-- [ ] In-progress and duplicate RCs branch away from the cancel path
-- [ ] A scheduled reconciliation asks TRTYPE 90 about anything still pending
+- [ ] Only positive RCs cancel at once; negative ones and duplicates wait
+- [ ] A scheduled job asks TRTYPE 90, with the right TRAN_TRTYPE, after 16
+      minutes and before 24 hours
+- [ ] M_INFO always carries name, e-mail and address (mandatory in v7.0)
 - [ ] Abandoned payments release stock and capacity on a timer
 - [ ] Keys outside the repository and outside the web root
 - [ ] Dedicated log channel; no PAN, no token, no full POST body
@@ -120,7 +129,8 @@ picks the wrong record.
 ## Going live
 
 The dev gateway is `https://3dsgate-dev.borica.bg/cgi-bin/cgi_link`; production
-is a different host, a different terminal, and **different keys**. The
-certificate arrives from B-Trust separately from the terminal, and neither is
+is `https://3dsgate.borica.bg/cgi-bin/cgi_link`, with a different terminal and
+**different keys**. The certificate request goes up, and the certificate comes
+back, through the Merchant Portal, separately from the terminal, and neither is
 usable without the other. Expect this to be the long pole in the schedule
 rather than the code.

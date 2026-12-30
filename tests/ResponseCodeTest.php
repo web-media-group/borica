@@ -25,6 +25,7 @@ class ResponseCodeTest extends TestCase
             'payment form open' => ['-40'],
             '3D-Secure running' => ['-33'],
             'transaction running' => ['-31'],
+            'cardholder asked to confirm' => ['-39'],
             'gateway has nothing yet' => ['-24'],
         ];
     }
@@ -57,8 +58,26 @@ class ResponseCodeTest extends TestCase
 
     public function test_real_refusals_are_final(): void
     {
-        foreach (['-19', '-20', '-25', '-30', '05', '51', '54'] as $rc) {
+        foreach (['05', '51', '54', '65', '1A'] as $rc) {
             $this->assertTrue(ResponseCode::isFinalFailure($rc), $rc.' should be final');
+        }
+    }
+
+    /** Within GUARDTIME a negative code can still become a payment. */
+    public function test_negative_codes_are_final_only_after_sixteen_minutes(): void
+    {
+        foreach (['-19', '-20', '-24', '-25', '-30', '-40'] as $rc) {
+            $this->assertFalse(ResponseCode::isFinalFailure($rc));
+            $this->assertFalse(ResponseCode::isSettledFailure($rc, 900));
+            $this->assertTrue(ResponseCode::isSettledFailure($rc, 961), $rc);
+        }
+    }
+
+    /** A failed question is not an answer, however late it is asked. */
+    public function test_errors_about_the_status_request_never_settle_a_payment(): void
+    {
+        foreach (['-1', '-4', '-17', '-48', '-21', '-32', '00', ''] as $rc) {
+            $this->assertFalse(ResponseCode::isSettledFailure($rc, 1000), $rc);
         }
     }
 
@@ -73,6 +92,7 @@ class ResponseCodeTest extends TestCase
     public function test_issuer_codes_are_told_apart_from_gateway_codes(): void
     {
         $this->assertTrue(ResponseCode::isIssuerCode('51'));
+        $this->assertTrue(ResponseCode::isIssuerCode('1A'));
         $this->assertFalse(ResponseCode::isIssuerCode('-19'));
         $this->assertFalse(ResponseCode::isIssuerCode('00'));
     }

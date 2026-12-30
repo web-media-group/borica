@@ -24,9 +24,9 @@ final class ResponseCode
      * Nothing has been decided yet. Not a decline: cancelling on one of these
      * strands an authorization that is still coming.
      *
-     * The first three say so plainly — "client side transaction form in
-     * progress", "client 3D-Secure authentication in progress", "transaction
-     * in progress".
+     * -31, -33 and -40 say so plainly. -39, "request for approval of
+     * cardholder", is missing from the main code list and appears only in the
+     * status table (Table 4), beside those three.
      *
      * -24 is here on evidence rather than on the specification, which calls it
      * "transaction context data mismatch" and lists a wrong currency or an
@@ -39,7 +39,7 @@ final class ResponseCode
      * system that cancels on -24 would have taken their money and cancelled
      * their orders.
      */
-    public const IN_PROGRESS = ['-24', '-31', '-33', '-40'];
+    public const IN_PROGRESS = ['-24', '-31', '-33', '-39', '-40'];
 
     /**
      * The gateway says this transaction already ran. It may well have
@@ -79,20 +79,41 @@ final class ResponseCode
         '-31' => 'Transaction already in progress',
         '-32' => 'Duplicate declined transaction',
         '-33' => 'Cardholder authentication in progress',
+        '-39' => 'Waiting for the cardholder to confirm',
         '-40' => 'Client side transaction form in progress',
         '-48' => 'System error at the gateway',
+        '65' => 'Soft decline (Mastercard) — the issuer requires strong authentication',
+        '1A' => 'Soft decline (Visa) — the issuer requires strong authentication',
     ];
 
     /**
-     * ACTION, which the specification does not tabulate and which says more
-     * about what to do than RC does. Values observed in production:
+     * Codes that may describe the status request itself rather than the
+     * transaction it asked about. They never settle anything, however late:
+     * a broken signature on the status check must not cancel a paid order.
+     */
+    private const ABOUT_THE_REQUEST = ['-1', '-2', '-3', '-4', '-5', '-6', '-7', '-13', '-16', '-17', '-48'];
+
+    /**
+     * GUARDTIME is fifteen minutes; the specification adds one as a buffer.
+     * Until then a negative code can still turn into a payment: the customer
+     * presses Back, the gateway reports an error, and they go on and confirm.
+     */
+    public const SETTLED_AFTER_SECONDS = 960;
+
+    /** The gateway keeps transactions for 24 hours. Later, "not found" means "forgotten". */
+    public const STATUS_WINDOW_SECONDS = 86400;
+
+    /**
+     * ACTION, from Table 2 of P-OM-41. 6 and 8 are listed in v5.0 only.
      *
      *   0   approved
-     *   1   duplicate of an approved transaction — still approved
+     *   1   duplicate transaction
      *   2   declined, by the issuer (RC 05, 51, 54, 57, 61, 62) or expired (-20)
-     *   3   failed before the issuer — gateway or 3DS refused it
-     *   6,7 seen only alongside -20
-     *   21  seen once, alongside -17
+     *   3   processing error — gateway or 3DS refused it
+     *   6   duplicate of a declined transaction
+     *   7   duplicate, authentication failed
+     *   8   duplicate, no response
+     *   21  soft decline; the gateway retries with strong authentication itself
      */
     public const ACTION_APPROVED = '0';
 
@@ -102,8 +123,16 @@ final class ResponseCode
 
     public const ACTION_FAILED = '3';
 
-    /** Both spellings of approval. Reading ACTION 1 as failure cancels a paid order. */
-    public const ACTION_SUCCESS = [self::ACTION_APPROVED, self::ACTION_DUPLICATE];
+    public const ACTION_DUPLICATE_NO_RESPONSE = '8';
+
+    public const ACTION_SOFT_DECLINE = '21';
+
+    /** The RC beside one of these is not the last word on the transaction. */
+    public const ACTION_UNDECIDED = [
+        self::ACTION_DUPLICATE,
+        self::ACTION_DUPLICATE_NO_RESPONSE,
+        self::ACTION_SOFT_DECLINE,
+    ];
 
     public static function isSuccess(string $rc): bool
     {
@@ -121,20 +150,38 @@ final class ResponseCode
     }
 
     /**
-     * A definitive refusal: neither success, nor still running, nor a duplicate
-     * that needs asking about. Only these may cancel an order.
+     * A definitive refusal: the issuer said no. Only these may cancel an order
+     * on the spot.
+     *
+     * Negative codes are not here, -19 and -25 included: within GUARDTIME they
+     * can still change. See [[isSettledFailure]].
      */
     public static function isFinalFailure(string $rc): bool
     {
-        return ! self::isSuccess($rc)
-            && ! self::isInProgress($rc)
-            && ! self::isDuplicate($rc);
+        return self::isIssuerCode($rc);
     }
 
-    /** True when the code came from the issuer rather than the gateway. */
+    /**
+     * Whether this RC, read from a status check, closes the transaction as
+     * unpaid. $age is the seconds since the ORIGINAL request was submitted.
+     */
+    public static function isSettledFailure(string $rc, int $age): bool
+    {
+        if (self::isFinalFailure($rc)) {
+            return true;
+        }
+
+        return $age > self::SETTLED_AFTER_SECONDS
+            && $age < self::STATUS_WINDOW_SECONDS
+            && preg_match('/^-\d+$/', $rc) === 1
+            && ! self::isDuplicate($rc)
+            && ! in_array($rc, self::ABOUT_THE_REQUEST, true);
+    }
+
+    /** True when the code came from the issuer rather than the gateway. Not always digits: "1A". */
     public static function isIssuerCode(string $rc): bool
     {
-        return $rc !== self::SUCCESS && ctype_digit($rc);
+        return $rc !== self::SUCCESS && preg_match('/^[0-9][0-9A-Z]$/', $rc) === 1;
     }
 
     /**
@@ -158,7 +205,7 @@ final class ResponseCode
             self::isSuccess($rc) => 'Payment approved.',
             self::isInProgress($rc) => 'The payment is still being processed. Please wait a moment.',
             self::isDuplicate($rc) => 'This payment has already been processed.',
-            $rc === '-19', $rc === '65' => 'Your bank could not confirm the payment. Please try again.',
+            $rc === '-19', $rc === '65', $rc === '1A' => 'Your bank could not confirm the payment. Please try again.',
             $rc === '-20' => 'The payment session expired. Please try again.',
             $rc === '-25' => 'The payment was cancelled.',
             $rc === '-10', $rc === '13' => 'Invalid amount.',

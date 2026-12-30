@@ -49,7 +49,16 @@ environment variable loses its newlines through most deployment tooling and
 openssl then reports only "cannot get private key".
 
 The public key ships as a certificate (`.cer`) in some packs and a bare PEM in
-others. `openssl_pkey_get_public` reads either.
+others. `openssl_pkey_get_public` reads either — if the encoding is right. The
+2029 test pack contains both, and its `.pem` is saved as **UTF-16**, which
+openssl refuses. Use the `.cer`.
+
+### Borica's public key expires
+
+The current test key is valid from 25.08.2026 to 24.08.2029. When it is replaced
+and yours is not, every callback fails verification, and a shop that fails
+closed stops taking card payments. Put the date in a calendar and check the
+installed file: `openssl x509 -in apgw.cer -noout -enddate`.
 
 ---
 

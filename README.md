@@ -56,6 +56,10 @@ Keys belong outside the repository and outside the web root. The public key is
 Borica's, used to verify their callbacks; the private key is yours, used to
 sign your requests.
 
+Take the `.cer` from Borica's pack, not the `.pem`: the one in the 2029 test pack
+is UTF-16 and openssl cannot read it. Their key expires (the test one on
+24.08.2029) and verification stops when it is replaced, so note the date.
+
 ---
 
 ## The part worth reading

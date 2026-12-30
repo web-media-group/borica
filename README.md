@@ -157,7 +157,10 @@ terminal, wallets included; the bank enables them. To choose, pass `mpay` to
 | `Mpay::GOOGLE_PAY` | only Google Pay, for a button on your own checkout |
 | `Mpay::APPLE_PAY` | only Apple Pay, likewise |
 
-The meanings are from Borica's wallet appendix, P-OM-41-3. Not tried against
+The meanings are from Borica's wallet appendix, P-OM-41-3 v1.0. With Apple Pay
+on a desktop the page shows a QR code to scan with an iPhone (iOS 18 or later),
+so the button is useful there too. The appendix does not say whether wallets
+work with a pre-authorization or with tokens: ask the bank. Not tried against
 the gateway yet.
 
 ### The callback

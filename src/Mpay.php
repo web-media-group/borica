@@ -11,7 +11,7 @@ namespace IvoWmg\Borica;
  * terminal, wallets included. The bank has to enable the wallets first.
  *
  * P-OM-41 lists the four letters without explaining them. The meanings are
- * from P-OM-41-3 (BORICA Wallet).
+ * from P-OM-41-3 (BORICA Wallet) v1.0, section 3.
  */
 final class Mpay
 {

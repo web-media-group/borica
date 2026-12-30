@@ -312,7 +312,7 @@ class Borica
             'NONCE' => $this->nonce(),
         ];
 
-        $this->required(array_intersect_key($fields, array_flip(['TERMINAL', 'MERCHANT', 'DESC'])));
+        $this->required(array_intersect_key($fields, array_flip(['TERMINAL', 'MERCHANT', 'MERCH_NAME', 'DESC'])));
 
         if ($info instanceof MerchantInfo) {
             $fields['M_INFO'] = $info->encode();
@@ -345,7 +345,7 @@ class Borica
             'ORDER' => $order,
             'RRN' => $rrn,
             'INT_REF' => $internalReference,
-            'DESC' => mb_substr($description ?? 'Order '.$order, 0, 50),
+            'DESC' => mb_substr(trim((string) $description) ?: 'Order '.$order, 0, 50),
             'MERCHANT' => $this->config['merchant_id'],
             'MERCH_NAME' => $this->config['merchant_name'],
             'ADDENDUM' => 'AD,TD',
@@ -355,7 +355,7 @@ class Borica
         ];
 
         // There is one attempt. Do not spend it on a request that must fail.
-        $this->required(array_intersect_key($fields, array_flip(['TERMINAL', 'MERCHANT', 'RRN', 'INT_REF'])));
+        $this->required(array_intersect_key($fields, array_flip(['TERMINAL', 'MERCHANT', 'MERCH_NAME', 'RRN', 'INT_REF'])));
 
         return array_filter($fields, static fn ($v): bool => $v !== '' && $v !== null);
     }
@@ -366,6 +366,12 @@ class Borica
      */
     private function signed(array $fields, ?string $token = null): array
     {
+        // Every request has an answer to verify. If Borica's key cannot be
+        // read, find out now, while no money has moved: this throws then, and
+        // is otherwise just a signature that does not match. The next key is
+        // read too, so a wrong path shows today and not on the day of the switch.
+        $this->signer->verify('-', '00');
+
         $fields['P_SIGN'] = $this->signer->sign(
             SignatureBuilder::requestSource($fields, $token)
         );
@@ -387,20 +393,33 @@ class Borica
 
         try {
             $body = $this->http->post((string) $this->config['url'], $fields);
+            $data = ResponseParser::parse($body);
         } catch (Throwable $e) {
-            throw new OutcomeUnknownException(
-                'No answer from the gateway for TRTYPE '.$fields['TRTYPE'].', ORDER '.$fields['ORDER'].'. '
-                .'It may have been carried out: ask for status, do not send it again. '.$e->getMessage(),
-                0,
-                $e
-            );
+            throw $this->unknown('No answer from the gateway', $fields, $e);
         }
 
-        $data = ResponseParser::parse($body);
-        $response = $this->verified($data, direct: true);
+        try {
+            $response = $this->verified($data, direct: true);
+        } catch (Throwable $e) {
+            $this->log?->record(Logs::RESPONSE, Redactor::fields($data), false);
+
+            throw $this->unknown('The answer could not be verified', $fields, $e);
+        }
+
         $this->log?->record(Logs::RESPONSE, Redactor::fields($data), $response->isVerified());
 
         return $response;
+    }
+
+    /** @param array<string, string> $fields */
+    private function unknown(string $what, array $fields, Throwable $e): OutcomeUnknownException
+    {
+        return new OutcomeUnknownException(
+            $what.', TRTYPE '.$fields['TRTYPE'].', ORDER '.$fields['ORDER'].'. '
+            .'It may have been carried out: ask for status, do not send it again. '.$e->getMessage(),
+            0,
+            $e
+        );
     }
 
     /**

@@ -13,7 +13,7 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: openssl, json
+          extensions: openssl, json, pdo_sqlite
           coverage: none
       - run: composer install --prefer-dist --no-interaction
       - run: vendor/bin/phpunit

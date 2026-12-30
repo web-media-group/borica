@@ -69,6 +69,6 @@ final class OrderReference
 
     public static function isValid(string $order): bool
     {
-        return preg_match('/^\d{'.self::LENGTH.'}$/', $order) === 1;
+        return preg_match('/^\d{'.self::LENGTH.'}$/D', $order) === 1;
     }
 }

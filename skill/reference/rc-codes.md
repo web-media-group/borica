@@ -11,25 +11,36 @@ same field.
 
 | Class | Codes | Action |
 |---|---|---|
-| Success | `00` | Authorize. `ACTION=1` alongside it means duplicate — still a success. |
-| Not decided yet | `-24`, `-31`, `-33`, `-40` | Nothing. **Never cancel.** |
-| Duplicate | `-21`, `-32` | Ask TRTYPE 90 first. Cancel only on a definite negative answer. |
-| Everything else | | Definitive refusal. Safe to cancel and release. |
+| Success | `00` with `ACTION=0` | Authorize. |
+| In progress | `-24`, `-31`, `-33`, `-39`, `-40` | Tell the customer to wait. Do not cancel; ask TRTYPE 90 after 16 minutes. |
+| Duplicate | `-21`, `-32`, or `00` with `ACTION=1` | Ask TRTYPE 90 first. Cancel only on a definite negative answer. |
+| Issuer refusal | positive: `05`, `51`, `1A`… | Definitive. Safe to cancel and release — unless `ACTION` is `1`, `8` or `21`. |
+| Other negative | `-19`, `-20`, `-25`… | **Not final yet.** Ask TRTYPE 90 after 16 minutes; that answer is final. |
+
+Negative codes can change for 15 minutes (GUARDTIME): the customer presses Back,
+which reports an error, then goes on and pays. The specification adds a minute
+of buffer and calls a status check after 16 minutes final (§9.5.1). Exceptions
+worth keeping: `-17` and the connection errors may be about the status request
+itself, and after 24 hours the gateway remembers nothing. Neither proves a
+payment failed. `ResponseCode::isSettledFailure()` encodes this.
 
 The classification matters more than the wording. A code meaning "still
 running" answered as a decline cancels an order whose authorization then
 succeeds — money held against nothing.
 
-**ACTION says more than RC about what to do**, and the specification does not
-tabulate it. From production:
+**ACTION says more than RC about what to do.** From Table 2 of the
+specification, with what production adds:
 
 | ACTION | |
 |---|---|
 | `0` | approved |
-| `1` | duplicate of an approved transaction — **still approved** |
+| `1` | duplicate transaction. Success is `ACTION=0` **and** `RC=00` only, so ask for status: neither authorize nor cancel. |
 | `2` | declined by the issuer (`05`, `51`, `54`, `57`, `61`, `62`) or expired (`-20`) |
 | `3` | refused before the issuer — the gateway or 3DS |
-| `6`, `7`, `21` | rare; seen only beside `-20` and `-17` |
+| `6` | duplicate of a declined transaction (v5.0 only) |
+| `7` | duplicate, authentication failed |
+| `8` | duplicate, no response (v5.0 only) |
+| `21` | soft decline; the gateway retries with strong authentication itself |
 
 ## Why -24 is in the "not decided" row
 
@@ -76,12 +87,14 @@ on `-24` would have taken their money and cancelled their orders.
 | `-31` | Transaction already in progress | **In progress.** Message: "Transaction in progress." |
 | `-32` | Duplicate declined transaction | |
 | `-33` | Cardholder authentication in progress | **In progress.** Message: "Client 3D-Secure authentication in progress." |
+| `-39` | Waiting for the cardholder to confirm | **In progress.** Listed only in Table 4, not in the main code table. |
 | `-40` | Client side transaction form in progress | **In progress.** The commonest reply of all after `00` — the customer has not submitted the form. Carries `CURRENCY=USD`, `AMOUNT=0.00` as placeholders. |
 
 ## Issuer codes
 
-Two-digit codes are ISO-8583 responses passed through. `65` is worth handling
-by name — it is a soft decline requiring strong customer authentication, which
+Two-character codes are ISO-8583 responses passed through; not always digits.
+`65` (Mastercard) and `1A` (Visa) are worth handling by name — they are a soft
+decline requiring strong customer authentication, which
 on a merchant-initiated transaction means the credential needs re-establishing
 with the customer present rather than retrying.
 

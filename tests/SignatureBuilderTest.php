@@ -9,14 +9,14 @@ use IvoWmg\Borica\Trtype;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The two worked examples in Appendix 1 of P-OM-41 v5.0 are the only source
+ * The two worked examples in Appendix 1 of P-OM-41 v7.0 are the only source
  * of truth for this string that does not require a live terminal, so they are
  * reproduced here byte for byte. A change that still passes these is safe; a
  * change that breaks them would have cost days to diagnose against the gateway.
  */
 class SignatureBuilderTest extends TestCase
 {
-    /** Appendix 1, §9.6 — the request example, verbatim. */
+    /** Appendix 1, §9.1 — the request example, verbatim. */
     public function test_it_reproduces_the_official_request_example(): void
     {
         $expected = '8V18000011141.003BGN6113920142020101308393232D41AAAFC7F8119A3BB7C4868E0B256F9-';
@@ -34,7 +34,7 @@ class SignatureBuilderTest extends TestCase
         $this->assertSame($expected, $source);
     }
 
-    /** Appendix 1, §9.7 — the response example, including its two empty fields. */
+    /** Appendix 1, §9.2 — the response example, including its two empty fields. */
     public function test_it_reproduces_the_official_response_example(): void
     {
         $expected = '112006S975398V18000011149.003BGN6154744120286012531521697E2F39EFCA1CAF1--'

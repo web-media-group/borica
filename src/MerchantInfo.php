@@ -9,8 +9,9 @@ use IvoWmg\Borica\Support\Latin;
 /**
  * M_INFO — the 3DS cardholder data, base64 JSON.
  *
- * Mastercard requirement 209 made the address fields mandatory, and getting
- * them wrong is answered by the directory server, not by Borica, so the RC is
+ * P-OM-41 v7.0 made an address mandatory, after Mastercard requirement 209
+ * already had in practice. Getting
+ * these fields wrong is answered by the directory server, not by Borica, so the RC is
  * unhelpful in both directions: -19 for a rejected value, -17 once the request
  * itself stops validating. Two independent shops arrived at the same shape
  * only after a long sequence of add-field, fail, remove-field, fail:

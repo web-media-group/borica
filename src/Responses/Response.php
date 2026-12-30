@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace IvoWmg\Borica\Responses;
 
 use IvoWmg\Borica\ResponseCode;
+use IvoWmg\Borica\Trtype;
 
 /**
  * A gateway reply — from a callback POST or a server-to-server call.
@@ -31,14 +32,14 @@ final class Response
     /**
      * Approved.
      *
-     * ACTION 1 means duplicate, and a duplicate of a successful transaction is
-     * itself successful — the money moved. Treating it as failure cancels a
-     * paid order.
+     * ACTION 0 and RC 00, both. ACTION 1 beside RC 00 is a duplicate: neither
+     * a success nor a failure until a status check says which — see
+     * [[needsStatusCheck]].
      */
     public function isSuccess(): bool
     {
         return $this->verified
-            && in_array($this->action(), ResponseCode::ACTION_SUCCESS, true)
+            && $this->action() === ResponseCode::ACTION_APPROVED
             && ResponseCode::isSuccess($this->rc());
     }
 
@@ -51,13 +52,54 @@ final class Response
     /** The gateway says this already ran; ask for status before deciding. */
     public function isDuplicate(): bool
     {
-        return ResponseCode::isDuplicate($this->rc());
+        return $this->action() === ResponseCode::ACTION_DUPLICATE
+            || ResponseCode::isDuplicate($this->rc());
     }
 
-    /** A refusal that will not change. The only case where cancelling is safe. */
+    /**
+     * A refusal by the issuer, which will not change. Safe to cancel on.
+     *
+     * False for every negative code, "authentication failed" included: the
+     * customer can still go back and pay. Those need [[needsStatusCheck]].
+     */
     public function isFinalFailure(): bool
     {
-        return $this->verified && ResponseCode::isFinalFailure($this->rc());
+        return $this->verified
+            && ! in_array($this->action(), ResponseCode::ACTION_UNDECIDED, true)
+            && ResponseCode::isFinalFailure($this->rc());
+    }
+
+    /**
+     * Neither paid nor refused for good: ask TRTYPE 90, no earlier than sixteen
+     * minutes after the original request, and decide with [[isSettledFailure]].
+     */
+    public function needsStatusCheck(): bool
+    {
+        return ! $this->isSuccess() && ! $this->isFinalFailure();
+    }
+
+    /**
+     * Whether this answer to a status check closes the transaction as unpaid.
+     *
+     * Always false for anything but a status check: a callback carries the
+     * result as it was, not as it ended. Also false once 24 hours have passed,
+     * when the gateway no longer remembers and "not found" proves nothing.
+     *
+     * Ask with the right TRAN_TRTYPE. A pre-authorization looked up as a sale
+     * is "not found" too, and would be read here as unpaid.
+     *
+     * @param  int  $age  Seconds since the ORIGINAL request was submitted.
+     */
+    public function isSettledFailure(int $age): bool
+    {
+        return $this->verified
+            && $this->get('TRTYPE') === Trtype::STATUS_CHECK
+            && ! in_array($this->action(), [
+                ResponseCode::ACTION_DUPLICATE,
+                ResponseCode::ACTION_DUPLICATE_NO_RESPONSE,
+            ], true)
+            && ($this->action() !== ResponseCode::ACTION_SOFT_DECLINE || $age > ResponseCode::SETTLED_AFTER_SECONDS)
+            && ResponseCode::isSettledFailure($this->rc(), $age);
     }
 
     /**
@@ -121,6 +163,19 @@ final class Response
     public function approval(): ?string
     {
         return $this->data['APPROVAL'] ?? null;
+    }
+
+    /**
+     * A message from the card issuer to the cardholder.
+     *
+     * The specification obliges the merchant to show it. It is outside text:
+     * escape it like any other.
+     */
+    public function cardholderInfo(): ?string
+    {
+        $info = trim((string) ($this->data['CARDHOLDERINFO'] ?? ''));
+
+        return $info === '' ? null : $info;
     }
 
     /** Present once tokenization is in play. Store it encrypted. */

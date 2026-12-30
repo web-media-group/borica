@@ -9,7 +9,7 @@ use IvoWmg\Borica\Trtype;
 /**
  * MAC_GENERAL — the source string Borica signs and verifies.
  *
- * Field order comes from Table 10 of P-OM-41 v5.0. Each field contributes its
+ * Field order comes from Table 10 of P-OM-41 v7.0. Each field contributes its
  * byte length followed by its value; an empty field contributes a bare "-".
  *
  * The last element is the one that costs people weeks. The specification calls

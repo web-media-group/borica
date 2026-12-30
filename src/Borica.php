@@ -35,6 +35,9 @@ class Borica
     /**
      * A one-off payment: sale or pre-authorization.
      *
+     * The cardholder data is not optional: name and e-mail are mandatory since
+     * v5.0 of the specification, the address since v7.0.
+     *
      * @return array<string, string> POST these to the gateway URL.
      */
     public function registration(
@@ -42,7 +45,7 @@ class Borica
         string $order,
         string $amount,
         string $description,
-        ?MerchantInfo $info = null,
+        MerchantInfo $info,
         ?string $backref = null,
     ): array {
         return $this->logged($this->signed($this->baseFields($trtype, $order, $amount, $description, $info, $backref)));
@@ -61,7 +64,7 @@ class Borica
         string $order,
         string $amount,
         string $description,
-        ?MerchantInfo $info = null,
+        MerchantInfo $info,
         ?string $backref = null,
         ?string $merchantReference = null,
     ): array {
@@ -104,36 +107,41 @@ class Borica
      *
      * The amount may be lower than the one authorized — a shop that ships less
      * than was ordered captures less — but never higher.
+     *
+     * One attempt per authorization, within 30 days, and a failed one counts:
+     * after it the customer has to authorize again.
      */
-    public function complete(string $order, string $amount, string $rrn, string $internalReference): Response
+    public function complete(string $order, string $amount, string $rrn, string $internalReference, ?string $description = null): Response
     {
         return $this->send($this->signed(
-            $this->managementFields(Trtype::COMPLETE, $order, $amount, $rrn, $internalReference)
+            $this->managementFields(Trtype::COMPLETE, $order, $amount, $rrn, $internalReference, $description)
         ));
     }
 
     /**
      * Release a pre-authorization. Must carry the full authorized amount.
+     * One attempt, within 30 days, whether or not it succeeds.
      */
-    public function reverse(string $order, string $amount, string $rrn, string $internalReference, ?string $token = null): Response
+    public function reverse(string $order, string $amount, string $rrn, string $internalReference, ?string $token = null, ?string $description = null): Response
     {
         return $this->send($this->signed(
-            $this->managementFields(Trtype::REVERSAL, $order, $amount, $rrn, $internalReference),
+            $this->managementFields(Trtype::REVERSAL, $order, $amount, $rrn, $internalReference, $description),
             $token
         ));
     }
 
     /**
-     * Refund a completed transaction, in full or in part.
+     * Refund a completed transaction, in full or in part. One attempt, within
+     * 30 days, whether or not it succeeds; after that only the bank can.
      *
      * Note the absent token even when the original was tokenized: the
      * specification's Table 3 suggests otherwise, but the gateway rejects the
      * tokenized form here. Established by trying both.
      */
-    public function refund(string $order, string $amount, string $rrn, string $internalReference): Response
+    public function refund(string $order, string $amount, string $rrn, string $internalReference, ?string $description = null): Response
     {
         return $this->send($this->signed(
-            $this->managementFields(Trtype::REFUND, $order, $amount, $rrn, $internalReference)
+            $this->managementFields(Trtype::REFUND, $order, $amount, $rrn, $internalReference, $description)
         ));
     }
 
@@ -141,7 +149,11 @@ class Borica
      * Ask what happened to a transaction.
      *
      * The one request signed over four fields with no RFU. Use it whenever a
-     * callback did not arrive, and before cancelling anything on a duplicate.
+     * callback did not arrive, and before cancelling anything on a negative
+     * code or a duplicate. The gateway remembers 24 hours, no more.
+     *
+     * $originalTrtype must be the type being asked about: PREAUTH for a
+     * pre-authorization, REVERSAL or REFUND to learn how one of those went.
      */
     public function status(string $order, string $originalTrtype = Trtype::SALE): Response
     {
@@ -260,6 +272,7 @@ class Borica
         string $amount,
         string $rrn,
         string $internalReference,
+        ?string $description,
     ): array {
         return [
             'TERMINAL' => $this->config['terminal'],
@@ -269,7 +282,11 @@ class Borica
             'ORDER' => $order,
             'RRN' => $rrn,
             'INT_REF' => $internalReference,
+            'DESC' => mb_substr($description ?? 'Order '.$order, 0, 50),
             'MERCHANT' => $this->config['merchant_id'],
+            'MERCH_NAME' => $this->config['merchant_name'],
+            'ADDENDUM' => 'AD,TD',
+            'AD.CUST_BOR_ORDER_ID' => $order,
             'TIMESTAMP' => $this->timestamp(),
             'NONCE' => $this->nonce(),
         ];

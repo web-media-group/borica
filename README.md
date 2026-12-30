@@ -6,7 +6,7 @@ a written record of the failures the specification does not warn about.
 Two production integrations reached the same conclusions independently, one a
 shop on pre-authorization, one a subscription service on tokenized recurring
 payments. The protocol layer here is tested byte-for-byte against the worked
-examples in Appendix 1 of P-OM-41 v5.0.
+examples in Appendix 1 of P-OM-41 v7.0.
 
 The repository holds three things:
 
@@ -107,6 +107,10 @@ $fields = Borica::registration(
 );
 ```
 
+`info` is required: the gateway wants a name and an e-mail since v5.0 of the
+specification and an address since v7.0. The package does not reject blank
+values, so make sure your checkout collects all three.
+
 `$fields` is an array to POST to the gateway from an auto-submitting form. The
 browser goes to the bank; your callback hears the result.
 
@@ -143,27 +147,65 @@ and a shop that shows the technical text to a customer whose bank is still
 deciding tells them they were refused — so they pay somewhere else while the
 authorization lands.
 
+If `$response->cardholderInfo()` is not null, it is a message from the card
+issuer and the specification obliges you to show it to the customer. Escape it.
+
+### Deciding that a payment failed
+
+A negative code is not final. The customer presses Back, the gateway reports an
+error, and they go on and pay. Cancel at once only on `isFinalFailure()`; for
+everything else ask again after sixteen minutes:
+
+```php
+if ($response->isSuccess()) {
+    // ACTION 0 and RC 00. Compare the amount, then authorize.
+} elseif ($response->isFinalFailure()) {
+    // The issuer refused. Safe to cancel.
+} else {
+    // needsStatusCheck(): leave the order pending, look again in 17 minutes.
+}
+
+// In that job — with the type the payment was started with, or it is "not found":
+$status = Borica::status($order->borica_order, Trtype::PREAUTH);
+$age = now()->getTimestamp() - $order->payment_started_at->getTimestamp();
+
+if ($status->isSettledFailure($age)) {
+    // Now it is over. Cancel and release.
+}
+```
+
+The gateway forgets a transaction after 24 hours. What is still undecided by
+then is for a human and the Merchant Portal.
+
 ### Completing and reversing a pre-authorization
 
 ```php
-Borica::complete($order, amount: '23.40');   // may be less than authorized, never more
-Borica::reverse($order);                     // must be the full authorized amount
-Borica::refund($order, amount: '10.00');     // against a completed transaction
-Borica::status($order);                      // TRTYPE 90
+// $ref is the six-digit ORDER; $rrn and $intRef come from the original response.
+Borica::complete($ref, '23.40', $rrn, $intRef);  // may be less than authorized, never more
+Borica::reverse($ref, '25.00', $rrn, $intRef);   // must be the full authorized amount
+Borica::refund($ref, '10.00', $rrn, $intRef);    // against a completed transaction
+Borica::status($ref, Trtype::REFUND);            // how that refund went
 ```
+
+Each of the three can be attempted **once** per transaction, within 30 days,
+and a failed attempt counts. When the connection drops, ask for status; do not
+send it again.
 
 ### Recurring payments
 
 ```php
 // 1. Customer present. The callback returns MERCH_TOKEN_ID — store it encrypted.
-$fields = Borica::initialTokenized(order: $ref, amount: '0.01', info: $info);
+$fields = Borica::initialTokenized(order: $ref, amount: '0.01', description: 'Trial', info: $info);
 
 // 2. No customer. Server to server, as often as you like.
-$result = Borica::charge(token: $subscription->token, order: $ref, amount: '19.99');
+$result = Borica::charge(token: $subscription->token, order: $ref, amount: '19.99', description: 'Subscription');
 
 // 3. When they cancel.
-Borica::revokeToken($subscription->token);
+Borica::revokeToken($subscription->token, order: $ref);
 ```
+
+Tokens are not described in P-OM-41. They have an appendix of their own, which
+the bank supplies on request; what is here comes from production.
 
 ---
 
@@ -176,8 +218,9 @@ Borica::revokeToken($subscription->token);
 3. **Return from the callback immediately.** Do the work in a queued job.
    Anything slow here times out and Borica retries, giving you the payment
    twice.
-4. **Never cancel on an in-progress code.** `-31`, `-33`, `-40` mean the
-   customer is still at their bank.
+4. **Never cancel on a negative code straight away.** `-31`, `-33`, `-39`,
+   `-40` mean the customer is still at their bank, and even `-19` can turn into
+   a payment for sixteen minutes. Ask for status after that.
 5. **Never downgrade a successful authorization.** Late duplicate declines
    arrive.
 6. **Make every write idempotent.** Callbacks repeat.
@@ -240,11 +283,25 @@ this string that does not need a live terminal.
 
 ---
 
+## Upgrading from the P-OM-41 v5.0 edition
+
+- `registration()` and `initialTokenized()` require `MerchantInfo`.
+- `isFinalFailure()` is true for issuer codes only. **If you cancel on it, add
+  the status check above**, or orders refused with `-19`, `-20` or `-25` will
+  stay pending.
+- `ACTION=1` with `RC=00` is no longer `isSuccess()`; it is `isDuplicate()` and
+  needs a status check. `ResponseCode::ACTION_SUCCESS` is gone.
+- `complete()`, `reverse()` and `refund()` send the four mandatory fields they
+  used to omit, and take an optional `description` as their last argument.
+
+---
+
 ## Going live
 
 The dev gateway is open and useful. Production needs a different host, a
-different terminal id, and different keys. The certificate comes from B-Trust
-separately from the terminal credentials, and neither works without the other.
+different terminal id, and different keys. You upload the certificate request
+(`.csr`, never the private key) in the Merchant Portal and get the certificate
+back there, separately from the terminal credentials, and neither works without the other.
 On both integrations behind this package, waiting for those was longer than
 writing the code.
 

@@ -8,9 +8,8 @@ namespace IvoWmg\Borica\Responses;
  * Read a server-to-server reply.
  *
  * The gateway has been observed answering the same endpoint with JSON, with
- * JSON wrapped in HTML, and with a query string. None of these is wrong per
- * the specification, which does not pin the format down, so all three are
- * tried in turn rather than assuming the one seen during development.
+ * JSON wrapped in HTML, and with a query string. The specification promises
+ * JSON only, so that is tried first and the other two after it.
  */
 final class ResponseParser
 {

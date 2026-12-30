@@ -32,7 +32,8 @@ wrong. It is not; the string is.
 The same applies to **verifying** a response that echoes a token back.
 
 Refund (TRTYPE 24) is the exception found empirically: it signs with the bare
-dash even for a tokenized original, contradicting the doc's Table 3. Reversal
+dash even for a tokenized original, contradicting the appendix's Table 3 and the
+table on Borica's resources page, which put the token there for 24 as well. Reversal
 (TRTYPE 22) does include the token. This was discovered by trying both.
 
 ### The length prefix counts bytes
@@ -316,6 +317,9 @@ open produces a stale timestamp and RC -20.
 
 Nothing in this section is in P-OM-41, in any version. Tokens have a separate
 appendix, supplied by the bank on request; what follows is from production.
+Borica's resources page (https://3dsgate-dev.borica.bg/) does confirm the
+signature: `MERCH_TOKEN_ID` is its last field for 1, 12, 21, 22 and 24, and for
+every response.
 
 ### The flow
 

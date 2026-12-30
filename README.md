@@ -208,8 +208,10 @@ $result = Borica::charge(token: $subscription->token, order: $ref, amount: '19.9
 Borica::revokeToken($subscription->token, order: $ref);
 ```
 
-Tokens are not described in P-OM-41. They have an appendix of their own, which
-the bank supplies on request; what is here comes from production.
+P-OM-41 does not describe tokens; they have an appendix of their own, which the
+bank supplies on request. The signature is confirmed: Borica's resources page
+(https://3dsgate-dev.borica.bg/) lists `MERCH_TOKEN_ID` in the last slot for
+every type except the status request. The rest here comes from production.
 
 ---
 

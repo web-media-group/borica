@@ -71,14 +71,14 @@ on `-24` would have taken their money and cancelled their orders.
 | `-13` | Unexpected referrer IP address | Production IP not registered |
 | `-15` | Error in the RRN field | |
 | `-16` | Another transaction is running on this terminal | Retry shortly |
-| `-17` | Terminal denied access to e-Gateway | On a *request* this is **usually a P_SIGN failure** — first suspect the RFU / MERCH_TOKEN_ID tail. On a *status check* it more often means the gateway will not discuss that transaction; 90 such replies carried an empty message and no amount. If every request fails with it, the signature is wrong; if only some do, it is not. |
+| `-17` | Terminal denied access to e-Gateway | On a *request* this is **usually a P_SIGN failure** — first suspect the RFU / MERCH_TOKEN_ID tail. On a *status check* it more often means the gateway will not discuss that transaction; 90 such replies carried an empty message and no amount. If every request fails with it, the signature is wrong; if only some do, it is not. Borica also lists: a stale TIMESTAMP ("Expired transaction."), the transaction being processed right now, and a transaction type the terminal is not allowed. |
 | `-19` | Authentication failed | The **cardholder** failed 3DS — by far the commonest failure in production (1007 of ~6000 logged replies), message "Authentication failed." with `PARES_STATUS=N`. Malformed M_INFO also lands here, but that is a development-time problem, not a live one. |
 | `-20` | Expired transaction | In production this is an **abandoned payment page**, arriving 15-20 minutes after the order with `ACTION=2`. Same fifteen-minute window as the TIMESTAMP tolerance, so a stale timestamp lands here too — but the ordinary cause is a customer who walked away. |
 | `-21` | The transaction has already been executed | May have succeeded — check status |
 | `-22` | Transaction contains invalid authentication information | |
 | `-23` | Invalid transaction context | |
 | `-24` | The gateway holds no such transaction yet | Arrives minutes after the order, with empty placeholders. **Not** a failure — see above. |
-| `-25` | Cancelled by the cardholder | Message: "Transaction Cancelled by Cardholder." |
+| `-25` | Cancelled by the cardholder | Message: "Transaction Cancelled by Cardholder." Borica: the customer pressed Back on the card form, and **the status is not final**, they may still submit it. |
 | `-26` | Invalid action BIN | |
 | `-27` | Invalid merchant name | |
 | `-28` | Invalid incoming addendum | Check `AD.CUST_BOR_ORDER_ID` |

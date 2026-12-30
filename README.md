@@ -136,10 +136,13 @@ reaches the bank statement: order 2000035 with ORDER `000035` shows there as
 `0000352000035`. Up to 16 digits, Latin letters and symbols, no `;`. Complete,
 reverse, refund and charge take it too.
 
+`language: 'EN'` shows the bank's page in English; it is Bulgarian otherwise.
+
 `info` is required: the gateway wants a name and an e-mail since v5.0 of the
 specification and an address since v7.0. The package does not reject blank
 values; `$info->missing()` names what is absent, so check it at checkout. A
-phone can replace the e-mail: `(new MerchantInfo(null, $name, $address))->withPhone('359', '893999888')`.
+phone can replace the e-mail (an e-mail that is not plain Latin is left out, not
+transliterated into somebody else's): `(new MerchantInfo(null, $name, $address))->withPhone('359', '893999888')`.
 
 `$fields` is an array to POST to the gateway from an auto-submitting form. The
 browser goes to the bank; your callback hears the result.
@@ -248,12 +251,18 @@ if ($payment->status !== 'pending') {
 }
 
 // With the TRTYPE the payment was started with, or it is "not found".
-$status = Borica::status($payment->borica_order, $payment->borica_request['TRTYPE']);
 $age = now()->getTimestamp() - $payment->created_at->getTimestamp();
 
-if ($status->isSuccess() && $status->matches($payment->amount, 'EUR')) {
+try {
+    $status = Borica::status($payment->borica_order, $payment->borica_request['TRTYPE']);
+} catch (BoricaException $e) {
+    report($e);                                        // no answer now; the check must go on
+    $status = null;
+}
+
+if ($status?->isSuccess() && $status->matches($payment->amount, 'EUR')) {
     $payment->markPaid($status);                       // the same code the callback uses
-} elseif ($status->isSettledFailure($age)) {
+} elseif ($status?->isSettledFailure($age)) {
     $payment->markFailed($status);
 } elseif ($age < 23 * 3600) {
     self::dispatch($payment->id)->delay(now()->addHour());
@@ -263,7 +272,8 @@ if ($status->isSuccess() && $status->matches($payment->amount, 'EUR')) {
 ```
 
 The gateway forgets a transaction after 24 hours; an answer after that proves
-nothing. An `OutcomeUnknownException` here only means asking again later.
+nothing. Without the `catch` one lost connection would end the job, nothing
+would schedule the next, and the payment would hang.
 
 ### When the same order is paid twice
 
@@ -275,14 +285,16 @@ the gateway will not stop the second one. Expect it in `markPaid()`:
 DB::transaction(function () use ($payment, $response) {
     $order = Order::lockForUpdate()->find($payment->order_id);
 
-    if ($payment->fresh()->status === 'paid') {
-        return;                                        // the same answer again
+    // Only from here. The customer keeps the signed reply and can post it again
+    // after a refund: "paid", "refunded" and "returning" must not come back.
+    if (! in_array($payment->fresh()->status, ['pending', 'failed', 'review'], true)) {
+        return;
     }
 
     $payment->update(['status' => 'paid', 'rrn' => $response->rrn(), 'int_ref' => $response->internalReference()]);
 
     if ($order->paid_payment_id !== null) {
-        ReturnExtraPayment::dispatch($payment->id);    // and tell a person
+        ReturnExtraPayment::dispatch($payment->id)->afterCommit();   // and tell a person
         return;
     }
 
@@ -292,7 +304,8 @@ DB::transaction(function () use ($payment, $response) {
 
 `ReturnExtraPayment` calls `reverse()` for a pre-authorization and `refund()`
 for a sale, for the full sum. Each has one attempt, so if it fails or the
-outcome is unknown, a person has to finish it. An order that was already
+outcome is unknown, a person has to finish it. `afterCommit()` matters: without
+it a fast worker starts before `rrn` and `int_ref` are saved. An order that was already
 cancelled when the money arrived is the same case.
 
 ### Completing and reversing a pre-authorization
@@ -312,9 +325,14 @@ negative codes as well: nobody can press Back. Broken connections, `-17`,
 duplicates and in-progress codes still need a status check, with the type of
 the operation (`Trtype::REFUND`), not of the original payment.
 
-**A broken connection, or an answer that cannot be verified, throws
-`OutcomeUnknownException`: the money may have moved.** Any other
-`BoricaException` means nothing was sent. Catch it, record it, ask `status()`. A queued job that charges a token
+**A broken connection, a 502 page, an empty reply or one with a wrong signature
+throws `OutcomeUnknownException`: the money may have moved.** So a `Response`
+from an operation is always verified, and `isSuccess() === false` really means
+it did not happen or needs a status check. Any other `BoricaException` means
+nothing was sent. `status()` itself returns an unverified `Response` instead,
+since asking again is safe.
+
+Catch the exception, record it, ask `status()`. A queued job that charges a token
 must not retry by itself (`public $tries = 1`), least of all with a new ORDER:
 that is how a customer gets charged twice.
 
@@ -429,8 +447,9 @@ so **try a new terminal with a real reply before going live.**
   cannot be read.
 - Amounts that are not plain numbers, an ORDER that is not six digits, and empty
   mandatory fields throw before anything is sent.
-- A broken connection throws `OutcomeUnknownException` (a `BoricaException`), no
-  longer Laravel's `ConnectionException`; that one is its `getPrevious()`.
+- An operation that gets no verified answer throws `OutcomeUnknownException` (a
+  `BoricaException`) instead of returning a `Response`. After a broken
+  connection it is no longer Laravel's `ConnectionException`; that one is its `getPrevious()`.
 - `ResponseCode::customerMessage()` has a new text for `-21` and `-32`. Update
   your translations.
 - `complete()`, `reverse()` and `refund()` send the four mandatory fields they

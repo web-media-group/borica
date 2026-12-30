@@ -85,6 +85,15 @@ class LaravelTest extends TestCase
         $this->assertSame('yes', json_decode($rows[1]->payload, true)['verified']);
     }
 
+    public function test_broken_utf8_does_not_lose_the_log_row(): void
+    {
+        Http::fake(['*' => Http::response("ACTION=3&RC=-17&STATUSMSG=\xC3\x28")]);
+        Borica::status('000042', Trtype::SALE);
+
+        $row = $this->app['db']->table('borica_logs')->where('direction', 'response')->first();
+        $this->assertSame('-17', json_decode((string) $row->payload, true)['RC'] ?? null);
+    }
+
     public function test_a_lost_connection_is_an_unknown_outcome(): void
     {
         Http::fake(fn () => throw new ConnectionException('timed out'));

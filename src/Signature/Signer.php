@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace IvoWmg\Borica\Signature;
 
 use IvoWmg\Borica\Exceptions\SignatureException;
+use SensitiveParameter;
 
 /**
  * RSA-SHA256 over the MAC_GENERAL source string, hex-uppercased.
@@ -19,12 +20,12 @@ final class Signer implements Signs
     public function __construct(
         private readonly string $privateKeyPath,
         private readonly string $publicKeyPath,
-        private readonly ?string $privateKeyPassword = null,
+        #[SensitiveParameter] private readonly ?string $privateKeyPassword = null,
         private readonly ?string $nextPublicKeyPath = null,
     ) {}
 
     /** @return string Uppercase hex, ready for the P_SIGN field. */
-    public function sign(string $source): string
+    public function sign(#[SensitiveParameter] string $source): string
     {
         $key = @openssl_pkey_get_private(
             'file://'.$this->privateKeyPath,
@@ -55,7 +56,7 @@ final class Signer implements Signs
      *
      * @param  string  $pSign  The P_SIGN field, uppercase hex.
      */
-    public function verify(string $source, string $pSign): bool
+    public function verify(#[SensitiveParameter] string $source, string $pSign): bool
     {
         if ($this->verifyWith($this->publicKeyPath, $source, $pSign)) {
             return true;
@@ -65,7 +66,7 @@ final class Signer implements Signs
             && $this->verifyWith((string) $this->nextPublicKeyPath, $source, $pSign);
     }
 
-    private function verifyWith(string $path, string $source, string $pSign): bool
+    private function verifyWith(string $path, #[SensitiveParameter] string $source, string $pSign): bool
     {
         // The published public key is distributed as a certificate; some
         // merchants hold a bare PEM instead. openssl_pkey_get_public reads

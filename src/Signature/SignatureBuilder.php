@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace IvoWmg\Borica\Signature;
 
 use IvoWmg\Borica\Trtype;
+use SensitiveParameter;
 
 /**
  * MAC_GENERAL — the source string Borica signs and verifies.
@@ -57,7 +58,7 @@ final class SignatureBuilder
      * @param  string|null  $merchTokenId  The stored credential, on a
      *                                     merchant-initiated transaction only.
      */
-    public static function requestSource(array $data, ?string $merchTokenId = null): string
+    public static function requestSource(#[SensitiveParameter] array $data, #[SensitiveParameter] ?string $merchTokenId = null): string
     {
         // A status check is a different shape, not a variation on this one.
         if ((string) ($data['TRTYPE'] ?? '') === Trtype::STATUS_CHECK) {
@@ -76,7 +77,7 @@ final class SignatureBuilder
      *
      * @param  array<string, string|int|null>  $data
      */
-    public static function responseSource(array $data): string
+    public static function responseSource(#[SensitiveParameter] array $data): string
     {
         $token = $data['MERCH_TOKEN_ID'] ?? null;
 
@@ -101,7 +102,7 @@ final class SignatureBuilder
      * value would produce "1-" and fail, which is exactly what happens when a
      * default of '-' is threaded into the length-prefixing branch by accident.
      */
-    private static function tail(?string $merchTokenId): string
+    private static function tail(#[SensitiveParameter] ?string $merchTokenId): string
     {
         if ($merchTokenId === null || $merchTokenId === '' || $merchTokenId === self::RFU) {
             return self::RFU;

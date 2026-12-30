@@ -9,6 +9,7 @@ use Illuminate\Support\ServiceProvider;
 use IvoWmg\Borica\Console\PruneLogsCommand;
 use IvoWmg\Borica\Logging\DatabaseLog;
 use IvoWmg\Borica\Signature\Signer;
+use SensitiveParameter;
 
 class BoricaServiceProvider extends ServiceProvider
 {
@@ -79,7 +80,7 @@ final class LaravelHttpClient implements HttpClient
     public function __construct(private readonly int $timeout = 60) {}
 
     /** @param array<string, string> $fields */
-    public function post(string $url, array $fields): string
+    public function post(string $url, #[SensitiveParameter] array $fields): string
     {
         return Http::asForm()
             ->timeout($this->timeout)

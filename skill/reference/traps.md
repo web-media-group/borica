@@ -284,7 +284,8 @@ payment.
 ### A lost connection is not a refusal
 
 The gateway may have charged the card before the line dropped. The package
-throws `OutcomeUnknownException`. A queue that retries the job, with a new
+throws `OutcomeUnknownException`, and does the same for a 502 page, an empty
+reply or a wrong signature. A queue that retries the job, with a new
 ORDER, charges twice. Ask for status first.
 
 ### A cast is not a parser

@@ -6,6 +6,7 @@ namespace IvoWmg\Borica\Http;
 
 use IvoWmg\Borica\Exceptions\BoricaException;
 use IvoWmg\Borica\HttpClient;
+use SensitiveParameter;
 
 /**
  * The dependency-free client, for use outside Laravel.
@@ -18,7 +19,7 @@ final class CurlClient implements HttpClient
     public function __construct(private readonly int $timeout = 60) {}
 
     /** @param array<string, string> $fields */
-    public function post(string $url, array $fields): string
+    public function post(string $url, #[SensitiveParameter] array $fields): string
     {
         $handle = curl_init($url);
 

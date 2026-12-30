@@ -600,4 +600,77 @@ class BoricaTest extends TestCase
             $this->assertStringContainsString('checking', $this->fromBrowser(['ACTION' => $action, 'RC' => $rc])->customerMessage());
         }
     }
+
+    /** A 502 after the card was charged used to look like an ordinary refusal. */
+    public function test_an_operation_without_a_verified_answer_is_an_unknown_outcome(): void
+    {
+        $answers = [
+            '<html>502 Bad Gateway</html>',
+            '',
+            '{"ACTION":"0","RC":"00","TERMINAL":"V1800001","P_SIGN":"AA"}',
+            '{"ACTION":"3","RC":"-17"}',
+        ];
+
+        foreach ($answers as $body) {
+            $borica = $this->borica(new class($body) implements HttpClient
+            {
+                public function __construct(private string $body) {}
+
+                public function post(string $url, array $fields): string
+                {
+                    return $this->body;
+                }
+            });
+
+            foreach ([
+                fn () => $borica->charge('tok', '000042', '1.00', 'x'),
+                fn () => $borica->complete('000042', '1.00', 'R', 'I'),
+                fn () => $borica->reverse('000042', '1.00', 'R', 'I'),
+                fn () => $borica->refund('000042', '1.00', 'R', 'I'),
+                fn () => $borica->revokeToken('tok', '000042'),
+            ] as $operation) {
+                try {
+                    $operation();
+                    $this->fail('Returned for: '.$body);
+                } catch (OutcomeUnknownException $e) {
+                    $this->assertFalse($e->response->isVerified());
+                }
+            }
+
+            $this->assertFalse($borica->status('000042', Trtype::SALE)->isVerified(), 'Asking again is safe.');
+        }
+    }
+
+    public function test_the_offset_is_the_shops_and_the_language_is_optional(): void
+    {
+        $before = date_default_timezone_get();
+        date_default_timezone_set('UTC');
+
+        try {
+            $fields = $this->borica()->registration('1', '000042', '1.00', 'x', $this->info());
+        } finally {
+            date_default_timezone_set($before);
+        }
+
+        $this->assertContains($fields['MERCH_GMT'], ['+02', '+03']);
+        $this->assertArrayNotHasKey('LANG', $fields);
+        $this->assertSame('EN', $this->borica()->registration('1', '000042', '1.00', 'x', $this->info(), language: 'en')['LANG']);
+
+        $this->expectException(BoricaException::class);
+        $this->borica()->registration('1', '000042', '1.00', 'x', $this->info(), language: 'DE');
+    }
+
+    public function test_the_token_stays_out_of_stack_traces(): void
+    {
+        $before = ini_set('zend.exception_ignore_args', '0');
+
+        try {
+            $this->borica($this->gateway([]))->charge('secret-token', '42', '1.00', 'x');
+            $this->fail('No exception.');
+        } catch (BoricaException $e) {
+            $this->assertStringNotContainsString('secret-token', print_r(array_column($e->getTrace(), 'args'), true));
+        } finally {
+            ini_set('zend.exception_ignore_args', (string) $before);
+        }
+    }
 }

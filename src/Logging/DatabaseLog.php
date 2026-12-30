@@ -30,7 +30,7 @@ final class DatabaseLog implements Logs
                 'currency' => $fields['CURRENCY'] ?? null,
                 'rrn' => $fields['RRN'] ?? null,
                 'int_ref' => $fields['INT_REF'] ?? null,
-                'payload' => json_encode($fields + ($direction === self::REQUEST ? [] : ['verified' => $verified ? 'yes' : 'no']), JSON_UNESCAPED_UNICODE),
+                'payload' => json_encode($fields + ($direction === self::REQUEST ? [] : ['verified' => $verified ? 'yes' : 'no']), JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE),
                 'created_at' => $now,
                 'updated_at' => $now,
             ]);

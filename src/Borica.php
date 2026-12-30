@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace IvoWmg\Borica;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use IvoWmg\Borica\Exceptions\BoricaException;
 use IvoWmg\Borica\Exceptions\OutcomeUnknownException;
 use IvoWmg\Borica\Logging\Logs;
@@ -12,6 +14,7 @@ use IvoWmg\Borica\Responses\Response;
 use IvoWmg\Borica\Responses\ResponseParser;
 use IvoWmg\Borica\Signature\SignatureBuilder;
 use IvoWmg\Borica\Signature\Signs;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -46,6 +49,7 @@ class Borica
      * @param  string|null  $orderNumber  The shop's own order number, up to 16
      *                                    characters, for the bank statement.
      * @param  string|null  $mpay  Which payment methods to show, from [[Mpay]].
+     * @param  string|null  $language  BG or EN, for the bank's page. BG if left out.
      * @return array<string, string> POST these to the gateway URL.
      */
     public function registration(
@@ -57,8 +61,9 @@ class Borica
         ?string $backref = null,
         ?string $orderNumber = null,
         ?string $mpay = null,
+        ?string $language = null,
     ): array {
-        $fields = $this->baseFields($trtype, $order, $amount, $description, $info, $backref, $orderNumber);
+        $fields = $this->baseFields($trtype, $order, $amount, $description, $info, $backref, $orderNumber, $language);
 
         if ($mpay !== null) {
             if (! in_array($mpay, Mpay::ALL, true)) {
@@ -88,8 +93,9 @@ class Borica
         ?string $backref = null,
         ?string $merchantReference = null,
         ?string $orderNumber = null,
+        ?string $language = null,
     ): array {
-        $fields = $this->baseFields(Trtype::SALE, $order, $amount, $description, $info, $backref, $orderNumber);
+        $fields = $this->baseFields(Trtype::SALE, $order, $amount, $description, $info, $backref, $orderNumber, $language);
 
         $fields['MK_TOKEN'] = 'MERCH';
         $fields['MERCH_TRAN_STATE'] = 'S';
@@ -110,7 +116,7 @@ class Borica
      *                                 may have been charged. Do not retry.
      */
     public function charge(
-        string $token,
+        #[SensitiveParameter] string $token,
         string $order,
         string $amount,
         string $description,
@@ -149,7 +155,7 @@ class Borica
      * Release a pre-authorization. Must carry the full authorized amount.
      * One attempt, within 30 days, whether or not it succeeds.
      */
-    public function reverse(string $order, string $amount, string $rrn, string $internalReference, ?string $token = null, ?string $description = null, ?string $orderNumber = null): Response
+    public function reverse(string $order, string $amount, string $rrn, string $internalReference, #[SensitiveParameter] ?string $token = null, ?string $description = null, ?string $orderNumber = null): Response
     {
         return $this->send($this->signed(
             $this->managementFields(Trtype::REVERSAL, $order, $amount, $rrn, $internalReference, $description, $orderNumber),
@@ -200,7 +206,7 @@ class Borica
     }
 
     /** Withdraw a stored credential — when a subscription ends. */
-    public function revokeToken(string $token, string $order): Response
+    public function revokeToken(#[SensitiveParameter] string $token, string $order): Response
     {
         $this->validOrder($order);
         $this->required(['MERCH_TOKEN_ID' => $token]);
@@ -287,6 +293,7 @@ class Borica
         ?MerchantInfo $info,
         ?string $backref = null,
         ?string $orderNumber = null,
+        ?string $language = null,
     ): array {
         $this->validOrder($order);
 
@@ -302,7 +309,8 @@ class Borica
             'MERCH_URL' => $this->config['merchant_url'],
             'EMAIL' => $this->config['email'],
             'COUNTRY' => $this->config['country'],
-            'MERCH_GMT' => substr(date('O'), 0, 3),
+            'MERCH_GMT' => $this->utcOffset(),
+            'LANG' => $this->language($language),
             'BACKREF' => $backref ?: $this->config['backref_url'],
             'ADDENDUM' => 'AD,TD',
             'AD.CUST_BOR_ORDER_ID' => $this->statementReference($order, $orderNumber),
@@ -364,7 +372,7 @@ class Borica
      * @param  array<string, string>  $fields
      * @return array<string, string>
      */
-    private function signed(array $fields, ?string $token = null): array
+    private function signed(#[SensitiveParameter] array $fields, #[SensitiveParameter] ?string $token = null): array
     {
         // Every request has an answer to verify. If Borica's key cannot be
         // read, find out now, while no money has moved: this throws then, and
@@ -380,7 +388,7 @@ class Borica
     }
 
     /** @param array<string, string> $fields */
-    private function send(array $fields): Response
+    private function send(#[SensitiveParameter] array $fields): Response
     {
         $this->logged($fields);
 
@@ -408,17 +416,27 @@ class Borica
 
         $this->log?->record(Logs::RESPONSE, Redactor::fields($data), $response->isVerified());
 
+        // A status check may be repeated, so its caller can look and ask again.
+        // An operation may not: "not successful" would read as "try again".
+        if (! $response->isVerified() && $fields['TRTYPE'] !== Trtype::STATUS_CHECK) {
+            throw $this->unknown(
+                'What came back is not a verified answer (RC "'.$response->rc().'")',
+                $fields,
+                response: $response
+            );
+        }
+
         return $response;
     }
 
     /** @param array<string, string> $fields */
-    private function unknown(string $what, array $fields, Throwable $e): OutcomeUnknownException
+    private function unknown(string $what, #[SensitiveParameter] array $fields, ?Throwable $e = null, ?Response $response = null): OutcomeUnknownException
     {
         return new OutcomeUnknownException(
             $what.', TRTYPE '.$fields['TRTYPE'].', ORDER '.$fields['ORDER'].'. '
-            .'It may have been carried out: ask for status, do not send it again. '.$e->getMessage(),
-            0,
-            $e
+            .'It may have been carried out: ask for status, do not send it again. '.$e?->getMessage(),
+            $e,
+            $response
         );
     }
 
@@ -428,7 +446,7 @@ class Borica
      * @param  array<string, string>  $fields
      * @return array<string, string>
      */
-    private function logged(array $fields): array
+    private function logged(#[SensitiveParameter] array $fields): array
     {
         $this->log?->record(Logs::REQUEST, Redactor::fields($fields));
 
@@ -462,7 +480,7 @@ class Borica
     }
 
     /** @param array<string, mixed> $fields */
-    private function required(array $fields): void
+    private function required(#[SensitiveParameter] array $fields): void
     {
         foreach ($fields as $name => $value) {
             if (trim((string) $value) === '') {
@@ -494,6 +512,30 @@ class Borica
     private function timestamp(): string
     {
         return gmdate('YmdHis');
+    }
+
+    /** "+02" or "+03". The shop's own zone, not PHP's: Laravel runs in UTC. */
+    private function utcOffset(): string
+    {
+        $zone = new DateTimeZone((string) ($this->config['timezone'] ?? 'Europe/Sofia'));
+
+        return substr((new DateTimeImmutable('now', $zone))->format('O'), 0, 3);
+    }
+
+    /** The language of the bank's page. BG when left out. */
+    private function language(?string $language): ?string
+    {
+        if ($language === null) {
+            return null;
+        }
+
+        $language = strtoupper($language);
+
+        if (! in_array($language, ['BG', 'EN'], true)) {
+            throw new BoricaException('LANG must be BG or EN, got "'.$language.'".');
+        }
+
+        return $language;
     }
 
     private function nonce(): string
